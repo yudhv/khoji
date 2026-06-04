@@ -301,6 +301,88 @@ non_lexical/alaap
 
 This is likely a better use of human labeling time than trying to label every phoneme.
 
+## Human-Effort Reduction Strategy
+
+The main scarce resource is human labeling attention, not model parameters. The plan
+should reduce labeling effort through active learning and correction loops before
+considering reinforcement learning.
+
+### Active Learning Queue
+
+After the first corpus, graph, and replay tools exist, Khoji should rank unlabeled
+audio spans by how useful they are to label next.
+
+High-priority spans:
+
+- high uncertainty over line/state
+- disagreement between audio retrieval, graph decoder, and boundary model
+- likely line boundary
+- likely repeat or rahao return
+- possible `non_lexical` / alaap
+- rare shabad/line/state examples
+- confident shabad but uncertain line or word range
+
+The labeler should show these as short tasks instead of asking for full-recording
+annotation every time.
+
+### Correction-Based Labeling
+
+The model should propose a label:
+
+```text
+line_id
+state
+start_s
+end_s
+optional word_start_index / word_end_index
+```
+
+The human should be able to:
+
+- accept the proposal
+- nudge start/end
+- change line
+- change state
+- adjust word range
+- mark uncertain
+
+Each correction becomes training data. This should be the default labeling loop once
+the first deterministic replay baseline exists.
+
+### High-Confidence Pseudo-Labels
+
+For diverse unlabeled audio, Khoji can auto-label only spans that pass strict checks:
+
+- graph-valid path
+- high confidence
+- low disagreement across model heads
+- stable prediction across overlapping windows
+- not near a boundary unless boundary confidence is high
+
+Pseudo-labels should be stored separately from human labels and should never overwrite
+human labels.
+
+### Reinforcement Learning Scope
+
+Reinforcement learning is not the first tool for the audio encoder. It is too
+sample-inefficient for the scarce-data acoustic problem.
+
+RL-like methods are useful later for the tracker policy:
+
+```text
+wait
+stay_on_line
+advance_to_next_line
+repeat_phrase
+return_to_rahao
+mark_non_lexical
+mark_uncertain
+```
+
+Use offline policy learning or reward-tuned transition penalties from labeled replay
+episodes. Do not let an RL policy generate text. Its action space must stay inside the
+canonical graph.
+
 ## Phase 0: Corpus Compiler
 
 Goal:
@@ -399,6 +481,22 @@ Implementation:
 - Drive line/word choices from the canonical Unicode Gurmukhi graph.
 - Show source audio, current segment, previous segment, and next plausible graph
   states to reduce labeling friction.
+- Support model-proposed labels with one-click accept/correct workflows.
+- Support an active-learning task queue of short high-value spans.
+
+Status as of 2026-05-28:
+
+- Implemented the first pilot-labeling slice: label states, optional repeat
+  word ranges, and canonical Unicode Gurmukhi line/word choices in the labeler.
+- Label TSV rows now carry `state`, `word_start_index`, `word_end_index`, and
+  `phrase_note` while preserving existing line-click behavior.
+- The labeler now displays and saves canonical Unicode Gurmukhi text/word units
+  from the canonical graph/index path instead of using legacy Shabad OS text as
+  the labeling surface.
+- This is enough to begin 1-3 pilot recordings and learn workflow friction.
+  Before larger-scale labeling, finish keyboard shortcuts, graph replay
+  validation, next-plausible-state guidance, JSONL export if needed, and
+  proposal/correction workflows.
 
 Acceptance:
 
@@ -408,6 +506,8 @@ Acceptance:
 - Labels do not depend on transliteration.
 - Labels can be replayed through the canonical graph without invalid transitions,
   except when explicitly marked `uncertain`.
+- The human can correct a proposed span faster than labeling the same span from
+  scratch.
 
 ## Phase 3: Deterministic Replay Baseline
 
@@ -423,6 +523,8 @@ Implementation:
 - Use the graph to compute the current expected line/state at every timestamp.
 - Compare fixed-window guesses, graph-only progression, and oracle labels.
 - Add report output for boundary timing and transition errors.
+- Generate candidate active-learning spans from graph ambiguity, boundary locations,
+  repeated phrases, and uncertain labels.
 
 Acceptance:
 
@@ -430,6 +532,7 @@ Acceptance:
 - The report catches impossible labels and invalid transitions.
 - The report separates line, repeat, non_lexical, silence, and uncertain spans.
 - No model training is required for this baseline.
+- The report can produce a ranked list of spans worth labeling or reviewing next.
 
 ## Phase 4: Audio Encoder Retrieval Baseline
 
@@ -455,6 +558,9 @@ Implementation:
 - Start with deterministic Gurmukhi text embeddings from the canonical units.
 - Add a learned Gurmukhi text encoder only if deterministic unit embeddings are the
   bottleneck.
+- Run the baseline over unlabeled audio to generate active-learning candidates and
+  high-confidence pseudo-labels.
+- Keep pseudo-labels in a separate artifact with provenance and confidence metadata.
 
 Acceptance:
 
@@ -464,6 +570,152 @@ Acceptance:
   - sung kirtan
   - repeated phrase
   - non-lexical/alaap
+- Active-learning selection improves label yield over random span selection.
+- High-confidence pseudo-label precision is measured against a reviewed subset.
+
+Status as of 2026-05-31:
+
+- Added a tiny sanity-check baseline at `scripts/train_tiny_audio_retrieval.py`.
+- The baseline uses audio-only log-mel summary features plus a nearest-centroid
+  classifier over canonical `shabad_id` and `line_id` labels.
+- It does not use transliteration, English, translation, or generated text.
+- On the first imported shard of `gurbani-kirtan-yt-captions-300h-canonical`,
+  it found 470 usable silver-labeled examples across 44 shabads, 156 lines, and
+  5 videos.
+- Random stratified clip-split results:
+  - shabad: top-1 `0.598`, top-3 `0.786`, top-5 `0.846`
+  - line: top-1 `0.342`, top-3 `0.592`, top-5 `0.692`
+- This is not evidence of generalization. Only 1 line class and 1 shabad class
+  appear across more than one video in this shard, so held-out-video evaluation
+  is currently class-starved. Treat this as proof that the data/eval plumbing
+  works, then expand the imported samples before drawing model conclusions.
+- After importing four shards, the held-out-video split had 1,507 usable
+  silver-labeled clips across 17 videos. The split held out 4 videos, but most
+  held-out line IDs were unseen in train. That is useful for long-term
+  zero-shot/canonical retrieval work, but a class-ID centroid baseline can only
+  score labels that were present in train.
+- Added metadata-only shard diagnostics at `scripts/scan_hf_shards.py`. The
+  scanner reads parquet metadata columns only, not `audio.bytes`, and writes
+  `data/phase1/splits/hf_shard_scan_report.json` plus a Markdown summary.
+- On the first four downloaded shards, the scanner saw 6,436 rows and 1,507
+  eligible single-line examples. Only 8 canonical line classes and 10 shabad
+  classes appeared in two or more videos, covering 88 examples by line and 202
+  examples by shabad. This confirms that a seen-class held-out-video benchmark
+  is useful but small; the next real benchmark must retrieve against the full
+  canonical SGGS line index.
+
+Immediate next steps:
+
+1. Use the shard scanner before downloading or extracting more audio. Rank
+   shards/videos by cross-video shabad and line overlap so imports are chosen for
+   measurable evaluation value.
+2. Keep reporting two evaluation tracks separately:
+   - seen-line held-out-video accuracy, where the same canonical line appears in
+     train audio and held-out video audio
+   - unseen-line / zero-shot canonical retrieval, where the model must retrieve
+     a canonical line that was not present as a training audio class
+3. Replace the class-ID-only baseline with audio-to-full-corpus canonical
+   retrieval:
+   - audio span -> audio embedding
+   - canonical Gurmukhi line/phrase -> deterministic Gurmukhi unit features
+   - compare against the complete SGGS canonical line index
+4. Add hard negatives for every positive span:
+   - other lines in the same shabad
+   - nearby lines in canonical order
+   - commonly repeated/rahao lines
+   - random SGGS lines
+5. Use a frozen audio encoder as an acoustic feature source before training
+   anything from scratch. Train only small Khoji-specific projection/retrieval
+   heads first.
+6. Build a focused human-reviewed validation set from held-out videos. Review
+   50-100 caption-derived clips in the labeler so silver-label noise does not
+   dominate model decisions.
+7. Feed retrieval scores into the canonical graph decoder only after line/phrase
+   retrieval has measurable signal.
+
+### Next Executable Ticket: Full-Corpus Canonical Retrieval Harness
+
+Goal:
+
+```text
+Evaluate audio spans against the complete canonical SGGS Gurmukhi line/phrase
+index, not only against line IDs seen during training.
+```
+
+Scope:
+
+- Build a canonical retrieval target table from the model-facing Gurmukhi corpus:
+  - `line_id`
+  - `shabad_id`
+  - line order
+  - normalized Gurmukhi units
+  - phrase or word-window candidates
+  - nearby line IDs
+  - rahao/refrain metadata
+- Build an evaluation manifest from labeled audio spans:
+  - audio path
+  - start/end time
+  - source video ID
+  - gold `shabad_id`
+  - gold `line_id`
+  - split membership
+- Add an audio feature adapter:
+  - start with the existing log-mel baseline for a cheap sanity check
+  - allow a frozen pretrained audio encoder behind the same interface later
+- Add a retrieval scorer:
+  - audio span embedding -> candidate line/phrase scores
+  - canonical Gurmukhi line/phrase features -> retrieval targets
+  - top-k line and shabad outputs
+- Add hard-negative candidate generation for each positive span:
+  - same-shabad lines
+  - previous/next canonical lines
+  - rahao/refrain lines
+  - similar first-letter or unit-overlap lines
+  - random SGGS lines
+- Add reports that always split results into:
+  - seen-line held-out-video
+  - unseen-line / zero-shot full-corpus retrieval
+
+Acceptance:
+
+- The harness can run on the current 1,507 imported silver-labeled examples.
+- The candidate universe includes the complete canonical SGGS line index, not
+  only training labels.
+- Reports include line top-1/top-3, shabad top-1/top-5, false-confidence rate,
+  and coverage/exclusion counts.
+- Seen-line and unseen-line results are separate in both JSON and Markdown.
+- The implementation uses only canonical Gurmukhi/unit features for text-side
+  retrieval. It does not use transliteration, English translations, or generated
+  text in the model-facing path.
+- The graph decoder is not added until this harness shows measurable retrieval
+  signal; otherwise tracker work would hide the retrieval failure.
+
+Status as of 2026-06-03:
+
+- Added the full-corpus retrieval harness at
+  `scripts/evaluate_full_corpus_canonical_retrieval.py`.
+- Added a reusable canonical target table and hard-negative generator:
+  `src/khoji/canonical_retrieval_targets.py`.
+- Added a reusable evaluation manifest builder:
+  `src/khoji/canonical_retrieval_manifest.py`.
+- Added a reusable log-mel audio feature adapter:
+  `src/khoji/audio_features.py`.
+- Added seen-line / unseen-line report helpers:
+  `src/khoji/canonical_retrieval_reports.py`.
+- Ran the harness on the current imported HF silver-label set:
+  1,507 total examples, 1,130 train examples, 377 held-out-video test examples,
+  and 60,555 canonical SGGS line targets.
+- The held-out test set separated into 64 seen-line examples and 313 unseen-line
+  / zero-shot examples.
+- First cheap baseline result:
+  - overall line top-1 `0.000`, top-3 `0.000`, top-5 `0.005`
+  - seen-line line top-1 `0.000`, top-3 `0.000`, top-5 `0.031`
+  - unseen-line line top-1/top-3/top-5 all `0.000`
+  - shabad top-5 was `0.016` overall, `0.062` seen-line, and `0.006` unseen-line
+- This is a useful negative baseline: the harness and reporting now expose that
+  the cheap log-mel-to-unit projection is not enough. The next modeling step
+  should replace the acoustic feature source or projection head before adding a
+  graph decoder.
 
 ## Phase 5: Constrained Decoder
 
@@ -496,6 +748,8 @@ Acceptance:
 - Does not flicker between unrelated shabads.
 - Can wait when a line has not resolved.
 - Public output is always a canonical graph node, never generated text.
+- Transition penalties can be tuned from labeled replay episodes before any RL-style
+  policy learning is attempted.
 
 ## Phase 6: Frame-Level Gurmukhi Unit Model
 
@@ -545,11 +799,40 @@ wait
 
 Training labels come from line spans and optional phrase labels.
 
+Start supervised:
+
+```text
+audio features + graph state -> boundary/state labels
+```
+
+Then, if supervised transition rules are not enough, add offline policy optimization
+over replayed episodes. The policy action space remains graph-constrained:
+
+```text
+wait
+stay_on_line
+advance_to_next_line
+repeat_phrase
+return_to_rahao
+mark_non_lexical
+mark_uncertain
+```
+
+Possible rewards:
+
+- correct line/state over time
+- low boundary timing error
+- stable display without flicker
+- wait instead of false advancement
+- non_lexical instead of false line during alaap
+
 Acceptance:
 
 - The model can avoid disruptive fixed-window decisions.
 - The tracker waits during unresolved phrases.
 - Repeated fragments do not force false canonical advancement.
+- Offline policy optimization improves tracker stability or boundary timing over the
+  supervised rule baseline before it is kept.
 
 ## Phase 8: Distillation To Small Khoji Model
 
@@ -564,7 +847,7 @@ Implementation:
 - Use the best frozen-encoder model as teacher.
 - Train a smaller Gurbani-only audio encoder on:
   - labeled recordings
-  - unlabeled Gurbani audio with pseudo-labels
+  - unlabeled Gurbani audio with reviewed high-confidence pseudo-labels
   - augmentation
 - Preserve the same Unicode Gurmukhi unit vocabulary, deterministic indexes, and graph
   decoder.
@@ -587,6 +870,9 @@ boundary timing error
 false-confidence rate
 non-lexical false-line rate
 latency
+human label minutes per useful span
+active-learning yield vs random selection
+pseudo-label precision on reviewed subsets
 ```
 
 Separate every metric by:
@@ -601,6 +887,18 @@ held-out recording
 held-out shabad
 ```
 
+Always split line/shabad retrieval reports into:
+
+```text
+seen label in train, held-out video
+unseen label in train, held-out video / zero-shot canonical retrieval
+```
+
+The first track measures robustness to new performances of known lines. The
+second track measures the actual Khoji goal: using audio evidence plus the
+canonical Gurmukhi corpus to retrieve a line that was not previously seen as an
+audio class.
+
 ## Near-Term Recommended Build Order
 
 1. Build the Gurmukhi-only canonical corpus compiler.
@@ -608,9 +906,22 @@ held-out shabad
 3. Upgrade the labeler to mark line/repeat/non-lexical/silence/uncertain spans.
 4. Add optional word-range labels, driven by the canonical graph.
 5. Build deterministic replay and graph-validation reports.
-6. Train an audio-to-Gurmukhi-line/phrase retrieval baseline.
-7. Build the constrained decoder/tracker on top of graph and retrieval scores.
-8. Add frame-level CTC/unit modeling only after enough labels exist.
+6. Add active-learning queues and one-click correction workflows.
+7. Scan available HF parquet shards without audio extraction and plan imports
+   around cross-video shabad/line overlap.
+8. Build separate seen-line and unseen-line held-out-video reports.
+9. Build the full-corpus canonical retrieval harness:
+   - audio span -> embedding
+   - complete SGGS Gurmukhi line/phrase index -> candidate universe
+   - hard negatives -> retrieval metrics
+   - seen-line and unseen-line held-out-video reports
+10. Train or tune the audio-to-Gurmukhi-line/phrase retrieval baseline only after
+    the harness is producing stable reports.
+11. Generate separated high-confidence pseudo-label artifacts from unlabeled audio.
+12. Build the constrained decoder/tracker on top of graph and retrieval scores.
+13. Tune tracker transition penalties from replayed labels.
+14. Add offline policy optimization only if it beats the supervised tracker baseline.
+15. Add frame-level CTC/unit modeling only after enough labels exist.
 
 This order gives useful diagnostics early while still moving toward the real target
 architecture.
@@ -634,6 +945,20 @@ are scarce.
 
 Use contrastive retrieval first because it is easier with few recordings. Add CTC when
 precise timing and stretched singing become the bottleneck.
+
+### Active Learning vs Full Manual Labeling
+
+Do not label everything at full precision from the beginning. Label enough full
+recordings to validate the graph and replay pipeline, then let the system select the
+next most informative spans. Human time should go toward high-uncertainty boundaries,
+repeats, non_lexical spans, and model disagreements.
+
+### RL vs Supervised Tracker
+
+Use supervised labels and graph transition penalties first. RL-like methods belong at
+the tracker policy layer, not the audio encoder. Add offline policy learning only if
+it improves measured stability, boundary timing, or false-advance rate over the
+supervised decoder.
 
 ### Graph vs Pure Neural Tracker
 

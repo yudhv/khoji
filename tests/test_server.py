@@ -74,6 +74,12 @@ class ServerTests(unittest.TestCase):
 
                 labeler_html = urlopen(f"{base_url}/labeler", timeout=5).read().decode("utf-8")
                 self.assertIn("labelAudio", labeler_html)
+                self.assertIn("recordingSelect", labeler_html)
+                self.assertIn("rewindButton", labeler_html)
+                self.assertIn("forwardButton", labeler_html)
+                self.assertIn("scrubber", labeler_html)
+                self.assertIn("previousShabadButton", labeler_html)
+                self.assertIn("nextShabadButton", labeler_html)
 
                 state = json.loads(
                     urlopen(
@@ -82,13 +88,51 @@ class ServerTests(unittest.TestCase):
                     ).read().decode("utf-8")
                 )
                 self.assertEqual(state["recording"]["recording_id"], "recording-1")
+                self.assertEqual(state["recordings"][0]["recording_id"], "recording-1")
+                self.assertEqual(state["recordings"][0]["shabad_title"], "Sample Shabad")
                 self.assertEqual(state["shabad"]["lines"][0]["line_id"], "sample_line_1")
+                self.assertEqual(state["shabad"]["lines"][0]["text"], "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ ॥")
+                self.assertEqual(
+                    state["shabad"]["lines"][0]["word_units"],
+                    ["ਕਾਹੇ", "ਰੇ", "ਬਨ", "ਖੋਜਨ", "ਜਾਈ"],
+                )
+                self.assertEqual(state["shabad_navigation"]["current_index"], 0)
+                self.assertEqual(
+                    state["shabad_navigation"]["next"]["shabad_id"],
+                    "sample_shabad_2",
+                )
+
+                next_state = json.loads(
+                    urlopen(
+                        f"{base_url}/api/labeler-state?recording_id=recording-1&shabad_id=sample_shabad_2",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(next_state["shabad"]["shabad_id"], "sample_shabad_2")
+                self.assertEqual(next_state["shabad_navigation"]["current_index"], 1)
+                self.assertEqual(
+                    next_state["shabad_navigation"]["previous"]["shabad_id"],
+                    "sample_shabad",
+                )
 
                 audio_response = urlopen(
                     f"{base_url}/api/recording-audio?recording_id=recording-1",
                     timeout=5,
                 ).read()
                 self.assertEqual(audio_response, audio_path.read_bytes())
+
+                range_request = Request(
+                    f"{base_url}/api/recording-audio?recording_id=recording-1",
+                    headers={"Range": "bytes=0-5"},
+                )
+                with urlopen(range_request, timeout=5) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(
+                        response.headers["Content-Range"],
+                        f"bytes 0-5/{audio_path.stat().st_size}",
+                    )
+                    self.assertEqual(response.headers["Accept-Ranges"], "bytes")
+                    self.assertEqual(response.read(), audio_path.read_bytes()[:6])
 
                 search = json.loads(
                     urlopen(
@@ -98,6 +142,11 @@ class ServerTests(unittest.TestCase):
                 )
                 self.assertEqual(search["results"][0]["line_id"], "sample_line_2")
                 self.assertEqual(search["results"][0]["shabad_id"], "sample_shabad")
+                self.assertEqual(search["results"][0]["text"], "ਸਰਬ ਨਿਵਾਸੀ ਸਦਾ ਅਲੇਪਾ ॥")
+                self.assertEqual(
+                    search["results"][0]["word_units"],
+                    ["ਸਰਬ", "ਨਿਵਾਸੀ", "ਸਦਾ", "ਅਲੇਪਾ"],
+                )
 
                 first_letter_search = json.loads(
                     urlopen(
@@ -113,13 +162,27 @@ class ServerTests(unittest.TestCase):
                 )
                 self.assertEqual(first_label["labels"][0]["start_s"], "1.25")
                 self.assertEqual(first_label["labels"][0]["end_s"], "")
+                self.assertEqual(first_label["labels"][0]["state"], "line")
+                self.assertEqual(first_label["labels"][0]["text"], "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ ॥")
 
                 second_label = _post_json(
                     f"{base_url}/api/label-line-click",
-                    {"recording_id": "recording-1", "line_id": "sample_line_2", "time_s": 4.0},
+                    {
+                        "recording_id": "recording-1",
+                        "line_id": "sample_line_2",
+                        "time_s": 4.0,
+                        "state": "repeat",
+                        "word_start_index": 0,
+                        "word_end_index": 2,
+                        "phrase_note": "repeat opening words",
+                    },
                 )
                 self.assertEqual(second_label["labels"][0]["end_s"], "4")
                 self.assertEqual(second_label["labels"][1]["line_id"], "sample_line_2")
+                self.assertEqual(second_label["labels"][1]["state"], "repeat")
+                self.assertEqual(second_label["labels"][1]["word_start_index"], "0")
+                self.assertEqual(second_label["labels"][1]["word_end_index"], "2")
+                self.assertEqual(second_label["labels"][1]["phrase_note"], "repeat opening words")
 
                 finished = _post_json(
                     f"{base_url}/api/label-finish",
@@ -129,9 +192,10 @@ class ServerTests(unittest.TestCase):
 
                 reset = _post_json(
                     f"{base_url}/api/label-reset",
-                    {"recording_id": "recording-1"},
+                    {"recording_id": "recording-1", "shabad_id": "sample_shabad_2"},
                 )
                 self.assertEqual(reset["labels"], [])
+                self.assertEqual(reset["shabad"]["shabad_id"], "sample_shabad_2")
 
                 upload_audio = _wav_bytes()
                 uploaded = _post_multipart_audio(
@@ -264,37 +328,57 @@ def _write_recording_manifest_fixture(directory: Path, audio_path: Path) -> Path
 
 def _write_corpus_fixture(directory: Path) -> Path:
     corpus_path = directory / "corpus.jsonl"
-    record = {
-        "shabad_id": "sample_shabad",
-        "title": "Sample Shabad",
-        "ang": 684,
-        "raag": "Dhanasri",
-        "author": "Fixture",
-        "lines": [
-            {
-                "line_id": "sample_line_1",
-                "order": 1,
-                "gurmukhi": "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ ॥",
-                "transliteration": "kahe re ban khojan jai",
-                "metadata": {
-                    "translations": [
-                        {
-                            "source": "Fixture",
-                            "language": "Punjabi",
-                            "text": "ਹੇ ਭਾਈ! ਜੰਗਲ ਵਿਚ ਕਿਉਂ ਲੱਭਣ ਜਾਂਦਾ ਹੈਂ?",
-                        }
-                    ]
+    records = [
+        {
+            "shabad_id": "sample_shabad",
+            "title": "Sample Shabad",
+            "ang": 684,
+            "raag": "Dhanasri",
+            "author": "Fixture",
+            "lines": [
+                {
+                    "line_id": "sample_line_1",
+                    "order": 1,
+                    "gurmukhi": "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ ॥",
+                    "transliteration": "kahe re ban khojan jai",
+                    "metadata": {
+                        "translations": [
+                            {
+                                "source": "Fixture",
+                                "language": "Punjabi",
+                                "text": "ਹੇ ਭਾਈ! ਜੰਗਲ ਵਿਚ ਕਿਉਂ ਲੱਭਣ ਜਾਂਦਾ ਹੈਂ?",
+                            }
+                        ]
+                    },
                 },
-            },
-            {
-                "line_id": "sample_line_2",
-                "order": 2,
-                "gurmukhi": "ਸਰਬ ਨਿਵਾਸੀ ਸਦਾ ਅਲੇਪਾ ॥",
-                "transliteration": "sarab nivasi sada alepa",
-            },
-        ],
-    }
-    corpus_path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+                {
+                    "line_id": "sample_line_2",
+                    "order": 2,
+                    "gurmukhi": "ਸਰਬ ਨਿਵਾਸੀ ਸਦਾ ਅਲੇਪਾ ॥",
+                    "transliteration": "sarab nivasi sada alepa",
+                },
+            ],
+        },
+        {
+            "shabad_id": "sample_shabad_2",
+            "title": "Next Sample Shabad",
+            "ang": 685,
+            "raag": "Dhanasri",
+            "author": "Fixture",
+            "lines": [
+                {
+                    "line_id": "sample_line_3",
+                    "order": 1,
+                    "gurmukhi": "ਦੂਜਾ ਸਬਦ ॥",
+                    "transliteration": "dooja sabad",
+                }
+            ],
+        },
+    ]
+    corpus_path.write_text(
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+        encoding="utf-8",
+    )
     return corpus_path
 
 

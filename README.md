@@ -57,6 +57,13 @@ PYTHONPATH=src python3 -m khoji shabados-info --db data/shabados/database.sqlite
 PYTHONPATH=src python3 -m khoji export-shabados \
   --db data/shabados/database.sqlite \
   --output data/shabados/sggs.jsonl
+PYTHONPATH=src python3 -m khoji compile-gurmukhi-units \
+  --corpus data/shabados/sggs.jsonl \
+  --output data/derived/sggs_gurmukhi_units.jsonl
+PYTHONPATH=src python3 -m khoji lookup-canonical \
+  --units data/derived/sggs_gurmukhi_units.jsonl \
+  --phrase "ਕਾਹੇ ਰੇ ਬਨ" \
+  --json
 PYTHONPATH=src python3 -m khoji identify \
   --corpus data/shabados/sggs.jsonl \
   --query "kahe re ban khojan jai"
@@ -69,6 +76,16 @@ By default the export uses:
 - Translation sources: `Dr. Sant Singh Khalsa` and `Prof. Sahib Singh`
 
 The stable Shabad OS 4.x database stores the primary Gurmukhi field in its historical database encoding, while the Latin transliteration and translations are directly usable for retrieval. The newer Shabad OS 5.x prerelease has a different asset schema with Unicode primary lines; support for that schema should be added as a separate importer after we decide how to merge it with the 4.x transliteration tables.
+
+The `compile-gurmukhi-units` command creates the model-facing artifact for the
+Gurbani-constrained alignment track. It converts the legacy Shabad OS Gurmukhi
+field into Unicode Gurmukhi, removes punctuation from the normalized unit stream,
+emits word and initial akhar units, and leaves transliterations/translations out
+of `data/derived/sggs_gurmukhi_units.jsonl`.
+
+The `lookup-canonical` command exercises the deterministic Unicode Gurmukhi
+index used by the constrained alignment track. It accepts Unicode Gurmukhi line
+or phrase queries and returns canonical shabad, line, and word-range positions.
 
 ## Phase 1 Audio MVP
 
@@ -150,6 +167,69 @@ recordings are saved under ignored local data and added to the recording
 manifest automatically. The search box queries the full Shabad OS SGGS corpus;
 after you click a search result, the picker switches to that full shabad so
 nearby lines can be labeled without another search.
+
+The same labeler can review imported timestamp labels. During playback, any
+existing label row whose `start_s`/`end_s` contains the current audio time is
+highlighted in both the shabad line list and the recorded-segments panel. Click a
+segment to seek to its start, or click a different shabad line at the current
+time to correct the TSV.
+
+Import a small batch of timestamped Hugging Face caption clips into the labeler:
+
+```bash
+curl -L --fail --continue-at - --create-dirs \
+  -o /Volumes/Yuvi/khoji/hf-datasets/surindersinghssj/gurbani-kirtan-yt-captions-300h-canonical/data/train-00000-of-00129.parquet \
+  'https://huggingface.co/datasets/surindersinghssj/gurbani-kirtan-yt-captions-300h-canonical/resolve/main/data/train-00000-of-00129.parquet?download=true'
+
+PYTHONPATH=src uv run --python 3.11 --with pyarrow \
+  python scripts/import_hf_labeled_dataset.py \
+  --dataset surindersinghssj/gurbani-kirtan-yt-captions-300h-canonical \
+  --parquet /Volumes/Yuvi/khoji/hf-datasets/surindersinghssj/gurbani-kirtan-yt-captions-300h-canonical/data/train-00000-of-00129.parquet \
+  --limit 30 \
+  --min-match-score 0.99 \
+  --corpus data/shabados/sggs.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl
+```
+
+Use `--offset` and `--limit` to pull a different slice from the same parquet
+shard. The importer extracts the embedded audio bytes into
+`data/phase1/recordings/audio/`, writes one prefilled `.line_labels.tsv` per
+imported clip, and registers each clip in the recording manifest. It can also
+read directly from the Hugging Face rows API:
+
+```bash
+PYTHONPATH=src python3 scripts/import_hf_labeled_dataset.py \
+  --dataset surindersinghssj/gurbani-kirtan-yt-captions-300h-canonical \
+  --limit 30 \
+  --min-match-score 0.99 \
+  --corpus data/shabados/sggs.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl
+```
+
+By default the importer targets `surindersinghssj/gurbani-kirtan-dataset-v2`;
+if Hugging Face returns an auth error, set `HF_TOKEN` and retry.
+
+Run the full-corpus canonical retrieval harness after importing clips and
+creating a held-out-video split:
+
+```bash
+PYTHONPATH=src uv run --with numpy \
+  python scripts/evaluate_full_corpus_canonical_retrieval.py \
+  --units data/derived/sggs_gurmukhi_units.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl \
+  --split-file data/phase1/splits/hf_canonical_video_split.json
+```
+
+This writes ignored local artifacts under `data/phase1/eval/`:
+
+- `full_corpus_audio_features.npz`
+- `full_corpus_canonical_retrieval_report.json`
+- `full_corpus_canonical_retrieval_report.md`
+
+The report evaluates every held-out audio span against the complete canonical
+SGGS Gurmukhi line target table, not only against line IDs seen in training. It
+always separates seen-line held-out-video metrics from unseen-line / zero-shot
+full-corpus retrieval metrics.
 
 ### Surt ASR Baseline
 

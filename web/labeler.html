@@ -19,12 +19,25 @@
 
       <section class="labeler-media" aria-label="Recording controls">
         <div class="upload-row">
+          <label class="recording-picker">
+            <span>Dataset sample</span>
+            <select id="recordingSelect" aria-label="Dataset sample">
+              <option value="">Loading samples...</option>
+            </select>
+          </label>
           <label class="file-button">
             <input id="mediaFile" type="file" accept="audio/*,video/*" />
             Add media
           </label>
         </div>
-        <audio id="labelAudio" controls preload="metadata"></audio>
+        <audio id="labelAudio" preload="metadata"></audio>
+        <div class="transport-row" aria-label="Playback controls">
+          <button id="rewindButton" class="transport-button" type="button" aria-label="Back 5 seconds" title="Back 5 seconds">-5s</button>
+          <button id="playPauseButton" class="transport-button play-button" type="button">Play</button>
+          <button id="forwardButton" class="transport-button" type="button" aria-label="Forward 5 seconds" title="Forward 5 seconds">+5s</button>
+          <input id="scrubber" class="scrubber" type="range" min="0" max="0" step="0.001" value="0" aria-label="Audio position" />
+          <span id="durationTime" class="duration-time">--:--.---</span>
+        </div>
         <div class="labeler-toolbar">
           <div class="time-readout">
             <span id="currentTime">00:00.000</span>
@@ -39,6 +52,18 @@
 
       <section class="labeler-workspace">
         <section class="line-picker" aria-label="Shabad lines">
+          <div id="stateButtons" class="state-buttons" aria-label="Label state">
+            <button class="state-button active" type="button" data-state="line">Line</button>
+            <button class="state-button" type="button" data-state="repeat">Repeat</button>
+            <button class="state-button" type="button" data-state="non_lexical">Non-lexical</button>
+            <button class="state-button" type="button" data-state="silence">Silence</button>
+            <button class="state-button" type="button" data-state="uncertain">Uncertain</button>
+          </div>
+          <div class="shabad-nav" aria-label="Shabad navigation">
+            <button id="previousShabadButton" class="secondary-button" type="button">Prev Shabad</button>
+            <span id="shabadNavLabel" class="shabad-nav-label">No shabad selected</span>
+            <button id="nextShabadButton" class="secondary-button" type="button">Next Shabad</button>
+          </div>
           <div class="search-row">
             <input id="lineSearch" type="search" placeholder="Search all SGGS lines" autocomplete="off" />
           </div>

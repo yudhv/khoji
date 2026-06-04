@@ -6,8 +6,16 @@ import sys
 from pathlib import Path
 
 from .asr import DEFAULT_SURT_MODEL_ID, build_audio_transcriber, extract_audio_window
+from .canonical_graph import CanonicalGraphError, CanonicalGurmukhiIndex
 from .corpus import CorpusError, load_shabads, validate_shabads
 from .line_labels import build_line_label_template_rows, write_line_label_template
+from .gurmukhi_units import (
+    DEFAULT_GURMUKHI_UNITS_PATH,
+    GurmukhiUnitsError,
+    compile_gurmukhi_unit_records,
+    load_gurmukhi_unit_records,
+    write_gurmukhi_unit_records,
+)
 from .phase1 import DEFAULT_TRANSLATION_LANGUAGE, Phase1Identifier, evaluate_benchmark, write_benchmark_report
 from .retriever import KhojiIndex
 from .server import run_server
@@ -81,6 +89,16 @@ def main(argv: list[str] | None = None) -> int:
         help="May be repeated. Defaults to Sant Singh Khalsa English and Prof. Sahib Singh Punjabi.",
     )
     export_shabados_parser.add_argument("--limit", type=int)
+
+    gurmukhi_units_parser = subparsers.add_parser("compile-gurmukhi-units")
+    gurmukhi_units_parser.add_argument("--corpus", type=Path, default=Path("data/shabados/sggs.jsonl"))
+    gurmukhi_units_parser.add_argument("--output", type=Path, default=DEFAULT_GURMUKHI_UNITS_PATH)
+
+    canonical_lookup_parser = subparsers.add_parser("lookup-canonical")
+    canonical_lookup_parser.add_argument("--units", type=Path, default=DEFAULT_GURMUKHI_UNITS_PATH)
+    canonical_lookup_parser.add_argument("--line", type=str)
+    canonical_lookup_parser.add_argument("--phrase", type=str)
+    canonical_lookup_parser.add_argument("--json", action="store_true")
 
     identify_audio_parser = subparsers.add_parser("identify-audio")
     identify_audio_parser.add_argument("--corpus", type=Path, default=Path("data/shabados/sggs.jsonl"))
@@ -165,6 +183,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Exported {len(shabads)} shabads to {args.output}")
             return 0
 
+        if args.command == "compile-gurmukhi-units":
+            shabads = load_shabads(args.corpus)
+            records = compile_gurmukhi_unit_records(shabads)
+            write_gurmukhi_unit_records(records, args.output)
+            print(f"Compiled {len(records)} Gurmukhi unit lines to {args.output}")
+            return 0
+
+        if args.command == "lookup-canonical":
+            if bool(args.line) == bool(args.phrase):
+                raise ValueError("Provide exactly one of --line or --phrase")
+            index = CanonicalGurmukhiIndex(load_gurmukhi_unit_records(args.units))
+            if args.line:
+                matches = [match.to_dict() for match in index.lookup_line(args.line)]
+            else:
+                matches = [match.to_dict() for match in index.lookup_phrase(args.phrase)]
+            if args.json:
+                print(json.dumps(matches, ensure_ascii=False, indent=2))
+            else:
+                for match in matches:
+                    word_range = match.get("word_range")
+                    suffix = (
+                        f" words {word_range['start']}:{word_range['end']}"
+                        if word_range
+                        else ""
+                    )
+                    print(
+                        f"{match['shabad_id']} {match['line_id']} "
+                        f"line {match['line_order']}{suffix}"
+                    )
+            return 0
+
         if args.command == "identify-audio":
             transcriber = build_audio_transcriber(
                 args.asr_model,
@@ -228,7 +277,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_result(result)
             return 0
-    except (CorpusError, ShabadOsError, KeyError, RuntimeError, ValueError) as exc:
+    except (
+        CorpusError,
+        CanonicalGraphError,
+        GurmukhiUnitsError,
+        ShabadOsError,
+        KeyError,
+        RuntimeError,
+        ValueError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
