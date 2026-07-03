@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import io
+import shutil
 import wave
 import tempfile
 import threading
@@ -10,11 +11,152 @@ import unittest
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from khoji.canonical_graph import CanonicalGurmukhiIndex
+from khoji.gurmukhi_units import compile_gurmukhi_unit_records
+from khoji.models import Line, Shabad
 from khoji.phase1 import BenchmarkClip, sha256_file
-from khoji.server import DEFAULT_STATIC_DIR, create_server
+from khoji.server import DEFAULT_STATIC_DIR, _caption_phrase_review_proposals, create_server
+from khoji.youtube_caption_teacher import SOURCE_TYPE as YOUTUBE_CAPTION_TEACHER_SOURCE
 
 
 class ServerTests(unittest.TestCase):
+    def test_caption_phrase_review_proposals_find_true_line_across_full_corpus(self) -> None:
+        canonical_index = CanonicalGurmukhiIndex(
+            compile_gurmukhi_unit_records(
+                [
+                    Shabad(
+                        shabad_id="SGGS:U0B",
+                        title="Expected",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:U0B",
+                                line_id="SGGS:TVYR",
+                                order=2,
+                                gurmukhi="ਜਾ ਤੂ ਮੇਰੈ ਵਲਿ ਹੈ; ਤਾ ਕਿਆ ਮੁਹਛੰਦਾ ॥",
+                            ),
+                        ),
+                    ),
+                    Shabad(
+                        shabad_id="SGGS:VMD",
+                        title="Wrong dominant",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:VMD",
+                                line_id="SGGS:S5B7",
+                                order=2,
+                                gurmukhi="ਕਲਿ ਘੋਰ ਸਮੁਦ੍ਰ ਮੈ ਬੂਡਤ ਥੇ ਕਬਹੂ ਮਿਟਿ ਹੈ ਨਹੀ ਰੇ ਪਛੁਤਾਯਉ ॥",
+                            ),
+                        ),
+                    ),
+                ]
+            )
+        )
+        token_rows = [
+            {
+                "token_id": f"vid:pa-orig:{index:06d}",
+                "video_id": "vid",
+                "language": "pa-orig",
+                "token_text": word,
+                "normalized_text": word,
+                "start_ms": 47000 + (index * 400),
+                "end_ms": 47400 + (index * 400),
+                "event_index": 11,
+                "token_index": index,
+                "event_text": "ਜਾ ਤੂ ਮੇਰੈ ਵਲ ਹੈ",
+            }
+            for index, word in enumerate(["ਜਾ", "ਤੂ", "ਮੇਰੈ", "ਵਲ", "ਹੈ"])
+        ]
+
+        proposals = _caption_phrase_review_proposals(token_rows, canonical_index)
+
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["status"], "phrase_match")
+        self.assertEqual(proposals[0]["candidate_shabad_id"], "SGGS:U0B")
+        self.assertEqual(proposals[0]["candidate_line_id"], "SGGS:TVYR")
+        self.assertEqual(proposals[0]["review_tier"], "review_only")
+        self.assertFalse(proposals[0]["training_candidate"])
+
+    def test_caption_phrase_review_keeps_outside_line_despite_local_context(self) -> None:
+        canonical_index = CanonicalGurmukhiIndex(
+            compile_gurmukhi_unit_records(
+                [
+                    Shabad(
+                        shabad_id="SGGS:OUT",
+                        title="Outside inserted line",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:OUT",
+                                line_id="SGGS:OUT1",
+                                order=1,
+                                gurmukhi="ਬਾਹਰਲੀ ਲਾਈਨ ਨਿਰਾਲੀ ਹੈ ॥",
+                            ),
+                        ),
+                    ),
+                    Shabad(
+                        shabad_id="SGGS:DOM",
+                        title="Nearby dominant shabad",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:DOM",
+                                line_id="SGGS:DOM1",
+                                order=1,
+                                gurmukhi="ਨੇੜਲਾ ਸਬਦ ਚਲਦਾ ਹੈ ॥",
+                            ),
+                            Line(
+                                shabad_id="SGGS:DOM",
+                                line_id="SGGS:DOM2",
+                                order=2,
+                                gurmukhi="ਬਾਹਰਲੀ ਲਾਈਨ ਨਿਆਰੀ ਹੈ ॥",
+                            ),
+                        ),
+                    ),
+                ]
+            )
+        )
+
+        token_rows = []
+        for event_index, start_ms, words in [
+            (1, 10000, ["ਨੇੜਲਾ", "ਸਬਦ", "ਚਲਦਾ", "ਹੈ"]),
+            (2, 14000, ["ਨੇੜਲਾ", "ਸਬਦ", "ਚਲਦਾ", "ਹੈ"]),
+            (3, 18000, ["ਨੇੜਲਾ", "ਸਬਦ", "ਚਲਦਾ", "ਹੈ"]),
+            (4, 22000, ["ਬਾਹਰਲੀ", "ਲਾਈਨ", "ਨਿਰਾਲੀ", "ਹੈ"]),
+        ]:
+            event_text = " ".join(words)
+            for offset, word in enumerate(words):
+                token_rows.append(
+                    {
+                        "token_id": f"vid:pa:{event_index:06d}:{offset:02d}",
+                        "video_id": "vid",
+                        "language": "pa",
+                        "token_text": word,
+                        "normalized_text": word,
+                        "start_ms": start_ms + (offset * 300),
+                        "end_ms": start_ms + 300 + (offset * 300),
+                        "event_index": event_index,
+                        "token_index": (event_index * 10) + offset,
+                        "event_text": event_text,
+                    }
+                )
+
+        proposals = _caption_phrase_review_proposals(token_rows, canonical_index)
+        outside = next(
+            proposal
+            for proposal in proposals
+            if proposal["raw_caption_words"] == ["ਬਾਹਰਲੀ", "ਲਾਈਨ", "ਨਿਰਾਲੀ", "ਹੈ"]
+        )
+
+        self.assertEqual(outside["candidate_shabad_id"], "SGGS:OUT")
+        self.assertEqual(outside["candidate_line_id"], "SGGS:OUT1")
+        self.assertEqual(outside["context_shabad_id"], "SGGS:DOM")
+        self.assertNotIn("context_candidate_switch", outside["alignment_reason"])
+        dominant_options = [
+            option
+            for option in outside["candidate_options"]
+            if option["shabad_id"] == "SGGS:DOM"
+        ]
+        self.assertTrue(dominant_options)
+        self.assertGreater(dominant_options[0]["context_bonus"], 0.0)
+
     def test_serves_html_and_identifies_multipart_audio(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -80,6 +222,27 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("scrubber", labeler_html)
                 self.assertIn("previousShabadButton", labeler_html)
                 self.assertIn("nextShabadButton", labeler_html)
+                self.assertIn("captionTeacherPanel", labeler_html)
+
+                mobile_html = urlopen(f"{base_url}/mobile-review", timeout=5).read().decode("utf-8")
+                self.assertIn("mobileReviewAudio", mobile_html)
+                self.assertIn("mobileClipAudio", mobile_html)
+                self.assertIn('preload="none"', mobile_html)
+                self.assertIn("mobileDiagnostics", mobile_html)
+                self.assertIn("mobileReviewMode", mobile_html)
+                self.assertIn("mobileAcceptButton", mobile_html)
+                self.assertIn("mobileUndoButton", mobile_html)
+                self.assertIn("mobileSelfTestButton", mobile_html)
+                mobile_js = urlopen(f"{base_url}/mobile-review.js", timeout=5).read().decode("utf-8")
+                self.assertIn("/api/mobile-review-state", mobile_js)
+                self.assertIn("/api/mobile-review-self-test", mobile_js)
+                self.assertIn("/api/proposal-audio", mobile_js)
+                self.assertIn("/api/caption-review", mobile_js)
+                self.assertIn("renderDiagnostics", mobile_js)
+                self.assertIn("ensureAudioMetadata", mobile_js)
+                self.assertIn("startUserActivatedPlayback", mobile_js)
+                self.assertIn("unreview", mobile_js)
+                self.assertIn("Unreviewed", mobile_html)
 
                 state = json.loads(
                     urlopen(
@@ -90,16 +253,151 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(state["recording"]["recording_id"], "recording-1")
                 self.assertEqual(state["recordings"][0]["recording_id"], "recording-1")
                 self.assertEqual(state["recordings"][0]["shabad_title"], "Sample Shabad")
+                self.assertTrue(state["recordings"][0]["has_caption_teacher"])
                 self.assertEqual(state["shabad"]["lines"][0]["line_id"], "sample_line_1")
                 self.assertEqual(state["shabad"]["lines"][0]["text"], "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ ॥")
                 self.assertEqual(
                     state["shabad"]["lines"][0]["word_units"],
                     ["ਕਾਹੇ", "ਰੇ", "ਬਨ", "ਖੋਜਨ", "ਜਾਈ"],
                 )
+                self.assertTrue(state["caption_teacher"]["available"])
+                self.assertEqual(
+                    state["caption_teacher"]["tokens"][0]["token_text"],
+                    "ਕਾਹੇ",
+                )
+                self.assertEqual(
+                    state["caption_teacher"]["proposals"][0]["candidate_line_id"],
+                    "sample_line_1",
+                )
+                self.assertEqual(state["caption_teacher"]["dominant_shabad_id"], "sample_shabad")
                 self.assertEqual(state["shabad_navigation"]["current_index"], 0)
                 self.assertEqual(
                     state["shabad_navigation"]["next"]["shabad_id"],
                     "sample_shabad_2",
+                )
+
+                mobile_state = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-state?recording_id=recording-1",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(mobile_state["recording"]["recording_id"], "recording-1")
+                self.assertEqual(mobile_state["caption_teacher"]["tokens"], [])
+                self.assertEqual(
+                    mobile_state["caption_teacher"]["proposals"][0]["proposal_id"],
+                    "fixture_video:match:000001",
+                )
+                self.assertEqual(
+                    mobile_state["caption_teacher"]["proposal_page"]["review_mode"],
+                    "unreviewed",
+                )
+                self.assertEqual(
+                    mobile_state["caption_teacher"]["proposal_page"]["returned"],
+                    26,
+                )
+                self.assertEqual(mobile_state["caption_teacher"]["review_counts"], {})
+
+                second_mobile_page = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-state?recording_id=recording-1&proposal_limit=25&proposal_offset=25",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(second_mobile_page["caption_teacher"]["proposal_page"]["review_mode"], "unreviewed")
+                self.assertEqual(second_mobile_page["caption_teacher"]["proposal_page"]["offset"], 25)
+                self.assertEqual(second_mobile_page["caption_teacher"]["proposal_page"]["returned"], 1)
+
+                default_mobile_state = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-state",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(default_mobile_state["recording"]["recording_id"], "sgpc-recording-1")
+                self.assertEqual(default_mobile_state["recordings"][0]["recording_id"], "sgpc-recording-1")
+                self.assertEqual(
+                    default_mobile_state["recordings"][0]["source_collection"],
+                    "sgpc_harmandir_sahib",
+                )
+
+                mobile_self_test = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-self-test",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertTrue(mobile_self_test["ok"])
+                self.assertEqual(mobile_self_test["recording"]["recording_id"], "sgpc-recording-1")
+                self.assertEqual(
+                    mobile_self_test["caption_teacher"]["source_collection"],
+                    "sgpc_harmandir_sahib",
+                )
+                self.assertTrue(mobile_self_test["server"]["range_audio"])
+                self.assertFalse(mobile_self_test["server"]["writes_review_log"])
+                self.assertTrue(all(check["ok"] for check in mobile_self_test["checks"]))
+
+                if shutil.which("ffmpeg"):
+                    with urlopen(
+                        f"{base_url}/api/proposal-audio?recording_id=recording-1&proposal_id=fixture_video:match:000001",
+                        timeout=10,
+                    ) as proposal_audio:
+                        self.assertEqual(proposal_audio.status, 200)
+                        self.assertEqual(proposal_audio.headers["Content-Type"], "audio/mpeg")
+                        self.assertGreater(len(proposal_audio.read()), 0)
+
+                reviewed = _post_json(
+                    f"{base_url}/api/caption-review",
+                    {
+                        "recording_id": "recording-1",
+                        "proposal_id": "fixture_video:match:000001",
+                        "action": "accept",
+                    },
+                )
+                self.assertEqual(reviewed["review_counts"], {"accept": 1})
+                self.assertEqual(
+                    reviewed["review_status_by_proposal"]["fixture_video:match:000001"]["action"],
+                    "accept",
+                )
+
+                mobile_state_after_review = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-state?recording_id=recording-1",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(
+                    mobile_state_after_review["caption_teacher"]["review_counts"],
+                    {"accept": 1},
+                )
+                self.assertEqual(
+                    mobile_state_after_review["caption_teacher"]["proposal_page"]["unreviewed_total"],
+                    25,
+                )
+
+                undone = _post_json(
+                    f"{base_url}/api/caption-review",
+                    {
+                        "recording_id": "recording-1",
+                        "proposal_id": "fixture_video:match:000001",
+                        "action": "unreview",
+                    },
+                )
+                self.assertEqual(undone["review_counts"], {})
+                self.assertNotIn(
+                    "fixture_video:match:000001",
+                    undone["review_status_by_proposal"],
+                )
+
+                mobile_state_after_undo = json.loads(
+                    urlopen(
+                        f"{base_url}/api/mobile-review-state?recording_id=recording-1",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(
+                    mobile_state_after_undo["caption_teacher"]["proposal_page"]["unreviewed_total"],
+                    26,
                 )
 
                 next_state = json.loads(
@@ -183,6 +481,25 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(second_label["labels"][1]["word_start_index"], "0")
                 self.assertEqual(second_label["labels"][1]["word_end_index"], "2")
                 self.assertEqual(second_label["labels"][1]["phrase_note"], "repeat opening words")
+
+                replaced_label = _post_json(
+                    f"{base_url}/api/label-line-click",
+                    {
+                        "recording_id": "recording-1",
+                        "line_id": "sample_line_1",
+                        "time_s": 4.5,
+                        "word_start_index": 3,
+                        "word_end_index": 4,
+                        "phrase_note": "caption_teacher_review",
+                        "replace_active": True,
+                    },
+                )
+                self.assertEqual(len(replaced_label["labels"]), 2)
+                self.assertEqual(replaced_label["labels"][1]["start_s"], "4")
+                self.assertEqual(replaced_label["labels"][1]["end_s"], "")
+                self.assertEqual(replaced_label["labels"][1]["line_id"], "sample_line_1")
+                self.assertEqual(replaced_label["labels"][1]["word_start_index"], "3")
+                self.assertEqual(replaced_label["labels"][1]["word_end_index"], "4")
 
                 finished = _post_json(
                     f"{base_url}/api/label-finish",
@@ -274,7 +591,7 @@ def _post_json(url: str, payload: dict) -> dict:
 
 def _write_manifest_fixture(directory: Path) -> tuple[Path, Path]:
     audio_path = directory / "clip.wav"
-    audio_path.write_bytes(b"server fixture audio bytes")
+    audio_path.write_bytes(_wav_bytes())
     clip = BenchmarkClip(
         clip_id="clip-1",
         shabad_id="sample_shabad",
@@ -308,10 +625,143 @@ def _wav_bytes() -> bytes:
 def _write_recording_manifest_fixture(directory: Path, audio_path: Path) -> Path:
     recording_dir = directory / "recordings"
     recording_dir.mkdir()
+    teacher_dir = directory / "youtube_caption_teacher" / "fixture_video"
+    teacher_dir.mkdir(parents=True)
+    (teacher_dir / "caption_tokens.jsonl").write_text(
+        json.dumps(
+            {
+                "token_id": "fixture_video:pa:000000",
+                "video_id": "fixture_video",
+                "language": "pa",
+                "token_text": "ਕਾਹੇ",
+                "normalized_text": "ਕਾਹੇ",
+                "start_ms": 1000,
+                "end_ms": 1200,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (teacher_dir / "canonical_alignment_proposals.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "proposal_id": f"fixture_video:match:{index:06d}",
+                    "source_type": YOUTUBE_CAPTION_TEACHER_SOURCE,
+                    "video_id": "fixture_video",
+                    "caption_language": "pa",
+                    "status": "matched",
+                    "token_start_index": index - 1,
+                    "token_end_index": index,
+                    "token_start_ms": 1000 + index,
+                    "token_end_ms": 1200 + index,
+                    "source_token_ids": ["fixture_video:pa:000000"],
+                    "raw_caption_words": ["ਕਾਹੇ"],
+                    "normalized_caption_words": ["ਕਾਹੇ"],
+                    "candidate_shabad_id": "sample_shabad",
+                    "candidate_line_id": "sample_line_1",
+                    "line_order": 1,
+                    "word_start_index": 0,
+                    "word_end_index": 1,
+                    "confidence": 1.0,
+                    "alignment_reason": "exact_word_window",
+                    "canonical_words": ["ਕਾਹੇ"],
+                },
+                ensure_ascii=False,
+            )
+            for index in range(1, 27)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (teacher_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "video_id": "fixture_video",
+                "dominant_shabad_id": "sample_shabad",
+                "shabad_vote_counts": {"sample_shabad": 1},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    sgpc_teacher_dir = directory / "youtube_caption_teacher" / "sgpc_fixture_video"
+    sgpc_teacher_dir.mkdir(parents=True)
+    (sgpc_teacher_dir / "caption_tokens.jsonl").write_text(
+        json.dumps(
+            {
+                "token_id": "sgpc_fixture_video:pa:000000",
+                "video_id": "sgpc_fixture_video",
+                "language": "pa",
+                "token_text": "ਸਰਬ",
+                "normalized_text": "ਸਰਬ",
+                "start_ms": 2000,
+                "end_ms": 2200,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sgpc_teacher_dir / "canonical_alignment_proposals.jsonl").write_text(
+        json.dumps(
+            {
+                "proposal_id": "sgpc_fixture_video:match:000001",
+                "source_type": YOUTUBE_CAPTION_TEACHER_SOURCE,
+                "video_id": "sgpc_fixture_video",
+                "caption_language": "pa",
+                "status": "matched",
+                "token_start_index": 0,
+                "token_end_index": 1,
+                "token_start_ms": 2000,
+                "token_end_ms": 2200,
+                "source_token_ids": ["sgpc_fixture_video:pa:000000"],
+                "raw_caption_words": ["ਸਰਬ"],
+                "normalized_caption_words": ["ਸਰਬ"],
+                "candidate_shabad_id": "sample_shabad",
+                "candidate_line_id": "sample_line_2",
+                "line_order": 2,
+                "word_start_index": 0,
+                "word_end_index": 1,
+                "confidence": 1.0,
+                "alignment_reason": "exact_word_window",
+                "canonical_words": ["ਸਰਬ"],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sgpc_teacher_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "video_id": "sgpc_fixture_video",
+                "dominant_shabad_id": "sample_shabad",
+                "shabad_vote_counts": {"sample_shabad": 1},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     manifest_path = recording_dir / "manifest.jsonl"
+    notes = {
+        "source_type": YOUTUBE_CAPTION_TEACHER_SOURCE,
+        "video_id": "fixture_video",
+        "title": "Fixture video",
+        "dominant_shabad_id": "sample_shabad",
+        "inferred_shabad_id": "sample_shabad",
+        "caption_teacher_dir": os.path.relpath(teacher_dir, recording_dir),
+        "caption_tokens_path": os.path.relpath(teacher_dir / "caption_tokens.jsonl", recording_dir),
+        "canonical_alignment_proposals_path": os.path.relpath(
+            teacher_dir / "canonical_alignment_proposals.jsonl",
+            recording_dir,
+        ),
+        "summary_path": os.path.relpath(teacher_dir / "summary.json", recording_dir),
+    }
     record = {
         "recording_id": "recording-1",
-        "shabad_id": "sample_shabad",
+        "shabad_id": "",
         "audio_path": os.path.relpath(audio_path, recording_dir),
         "duration_ms": 10000,
         "sha256": sha256_file(audio_path),
@@ -319,10 +769,44 @@ def _write_recording_manifest_fixture(directory: Path, audio_path: Path) -> Path
         "split": "dev",
         "has_vocals": True,
         "source": "fixture",
-        "notes": "",
+        "notes": json.dumps(notes, ensure_ascii=False, separators=(",", ":")),
         "line_labels_path": "",
     }
-    manifest_path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+    sgpc_notes = {
+        "source_type": YOUTUBE_CAPTION_TEACHER_SOURCE,
+        "source_collection": "sgpc_harmandir_sahib",
+        "content_kind": "kirtan",
+        "source_decision": "accept",
+        "video_id": "sgpc_fixture_video",
+        "title": "Official SGPC LIVE | Gurbani Kirtan | Sachkhand Sri Harmandir Sahib",
+        "dominant_shabad_id": "sample_shabad",
+        "inferred_shabad_id": "sample_shabad",
+        "caption_teacher_dir": os.path.relpath(sgpc_teacher_dir, recording_dir),
+        "caption_tokens_path": os.path.relpath(sgpc_teacher_dir / "caption_tokens.jsonl", recording_dir),
+        "canonical_alignment_proposals_path": os.path.relpath(
+            sgpc_teacher_dir / "canonical_alignment_proposals.jsonl",
+            recording_dir,
+        ),
+        "summary_path": os.path.relpath(sgpc_teacher_dir / "summary.json", recording_dir),
+    }
+    sgpc_record = {
+        "recording_id": "sgpc-recording-1",
+        "shabad_id": "",
+        "audio_path": os.path.relpath(audio_path, recording_dir),
+        "duration_ms": 10000,
+        "sha256": sha256_file(audio_path),
+        "kind": "kirtan",
+        "split": "review",
+        "has_vocals": True,
+        "source": "youtube_auto_caption_teacher",
+        "notes": json.dumps(sgpc_notes, ensure_ascii=False, separators=(",", ":")),
+        "line_labels_path": "",
+    }
+    manifest_path.write_text(
+        json.dumps(record, ensure_ascii=False) + "\n"
+        + json.dumps(sgpc_record, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
     return manifest_path
 
 

@@ -1,0 +1,16 @@
+# SGPC Harmandir Sahib / Golden Temple kirtan source queue.
+#
+# Add one YouTube livestream/replay URL per non-comment line.
+# The SGPC ingestion script scans these URLs, rejects katha/discourse videos,
+# and ingests accepted Gurbani Kirtan videos through the caption-teacher path.
+#
+# Channel:
+# https://www.youtube.com/@SGPCSriAmritsar
+
+# Accepted kirtan examples:
+https://www.youtube.com/live/GRyVEm0ZChs
+https://www.youtube.com/live/ewWGjtYVdBU
+https://www.youtube.com/live/4lXmx8P5r-Y
+
+# Known reject example for this kirtan-only source:
+# https://www.youtube.com/live/snmlCzymjkM

@@ -19,6 +19,10 @@ const lineSearch = document.getElementById("lineSearch");
 const lineList = document.getElementById("lineList");
 const segmentList = document.getElementById("segmentList");
 const labelStatus = document.getElementById("labelStatus");
+const captionTeacherPanel = document.getElementById("captionTeacherPanel");
+const captionTeacherMeta = document.getElementById("captionTeacherMeta");
+const captionTeacherRaw = document.getElementById("captionTeacherRaw");
+const captionTeacherSanitized = document.getElementById("captionTeacherSanitized");
 const stateButtons = Array.from(document.querySelectorAll("[data-state]"));
 
 const params = new URLSearchParams(window.location.search);
@@ -33,6 +37,7 @@ let selectedState = "line";
 let selectedLineId = "";
 let keyboardLabelInFlight = false;
 let activePlaybackSegmentKey = "";
+let activeTeacherProposalKey = "";
 
 stateButtons.forEach((button) => {
   button.addEventListener("click", () => {
@@ -177,6 +182,7 @@ async function loadRecording(nextRecordingId) {
   selectedShabadId = "";
   selectedLineId = "";
   activePlaybackSegmentKey = "";
+  activeTeacherProposalKey = "";
   query = "";
   searchResults = [];
   searchLoading = false;
@@ -232,7 +238,7 @@ function labelerStateUrl() {
 function applyState(payload) {
   state = payload;
   recordingId = state.recording.recording_id;
-  selectedShabadId = state.shabad?.shabad_id || selectedShabadId;
+  selectedShabadId = state.shabad?.shabad_id || state.caption_teacher?.dominant_shabad_id || selectedShabadId;
   labelerTitle.textContent = state.shabad?.title || "Search SGGS to choose a line";
   labelerMeta.textContent = [
     state.shabad?.raag,
@@ -257,6 +263,7 @@ function render() {
   renderShabadNavigation();
   renderLines();
   renderSegments();
+  renderCaptionTeacher();
 }
 
 function renderRecordingPicker() {
@@ -283,11 +290,19 @@ function renderRecordingPicker() {
 }
 
 function recordingOptionLabel(recording) {
-  const title = recording.clip_id || recording.recording_id;
+  const title = recording.clip_id || recording.video_id || recording.recording_id;
+  const source = sourceLabel(recording);
   const shabad = recording.shabad_title || recording.raag || "Unmatched shabad";
   const duration = recording.duration_ms ? formatClock(recording.duration_ms / 1000) : "";
+  const teacher = recording.has_caption_teacher ? " · caption teacher" : "";
   const raw = recording.raw_text ? ` · ${truncate(recording.raw_text, 42)}` : "";
-  return [title, shabad, duration].filter(Boolean).join(" · ") + raw;
+  return [source, title, shabad, duration].filter(Boolean).join(" · ") + teacher + raw;
+}
+
+function sourceLabel(recording) {
+  if (recording.source_collection === "sgpc_harmandir_sahib") return "SGPC";
+  if (recording.source_collection) return recording.source_collection;
+  return "";
 }
 
 function truncate(value, maxLength) {
@@ -316,7 +331,9 @@ function renderShabadNavigation() {
 
 function renderLines() {
   if (!state) return;
-  const activeLineId = currentVisibleSegment()?.line_id || "";
+  const teacherProposal = currentCaptionProposal();
+  const activeLineId = currentVisibleSegment()?.line_id || teacherProposal?.candidate_line_id || "";
+  const selectedRange = selectedWordRange();
   const usingSearch = Boolean(query);
   const lines = usingSearch ? searchResults : (state.shabad?.lines || []);
 
@@ -355,24 +372,26 @@ function renderLines() {
   lineList.replaceChildren(...lines.map((line) => {
     const card = document.createElement("div");
     card.dataset.lineId = line.line_id;
+    const teacherRange = teacherWordRangeForLine(teacherProposal, line.line_id);
     card.className = [
       "label-line",
       line.line_id === activeLineId ? "active" : "",
       line.line_id === selectedLineId ? "cursor" : "",
+      teacherRange ? "teacher-word-line" : "",
     ].filter(Boolean).join(" ");
 
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "label-line-main";
-    button.addEventListener("click", () => startLine(line));
+    const main = document.createElement("div");
+    main.className = "label-line-main";
 
-    const order = document.createElement("div");
+    const order = document.createElement("button");
+    order.type = "button";
     order.className = "label-line-order";
     order.textContent = `${line.order}`;
+    order.addEventListener("click", () => startLine(line));
 
-    const text = document.createElement("div");
-    text.className = "label-line-text";
-    text.textContent = line.text;
+    const words = document.createElement("div");
+    words.className = "label-word-strip";
+    words.append(...lineWordButtons(line, teacherRange, selectedRange));
 
     const subtext = document.createElement("div");
     subtext.className = "label-line-subtext";
@@ -384,11 +403,39 @@ function renderLines() {
         ].filter(Boolean).join(" · ")
       : line.punjabi_translation || line.english_translation || line.section;
 
-    button.append(order, text, subtext);
-    card.append(button);
+    main.append(order, words, subtext);
+    card.append(main);
 
     return card;
   }));
+}
+
+function lineWordButtons(line, teacherRange, selectedRange) {
+  const words = Array.isArray(line.word_units) && line.word_units.length
+    ? line.word_units
+    : String(line.text || "").split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "label-word whole-line";
+    button.textContent = line.text || "Untitled line";
+    button.addEventListener("click", () => startLine(line));
+    return [button];
+  }
+  return words.map((word, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = [
+      "label-word",
+      teacherRange && index >= teacherRange.start && index < teacherRange.end ? "teacher-current" : "",
+      selectedRange?.line_id === line.line_id
+        && index >= selectedRange.start
+        && index < selectedRange.end ? "selected" : "",
+    ].filter(Boolean).join(" ");
+    button.textContent = word;
+    button.addEventListener("click", () => selectWord(line, index));
+    return button;
+  });
 }
 
 function compactQueryLength(value) {
@@ -429,6 +476,29 @@ async function startLine(line) {
   };
   const saved = await postLabel("/api/label-line-click", {
     ...payload,
+  });
+  if (saved && wasSearching) {
+    query = "";
+    searchResults = [];
+    searchLoading = false;
+    lineSearch.value = "";
+    updateUrl();
+    renderLines();
+  }
+}
+
+async function selectWord(line, wordIndex) {
+  const wasSearching = Boolean(query);
+  selectedShabadId = line.shabad_id || state?.shabad?.shabad_id || selectedShabadId;
+  selectedLineId = line.line_id;
+  const saved = await postLabel("/api/label-line-click", {
+    line_id: line.line_id,
+    time_s: labelAudio.currentTime || 0,
+    state: selectedState,
+    word_start_index: wordIndex,
+    word_end_index: wordIndex + 1,
+    phrase_note: "caption_teacher_review",
+    replace_active: true,
   });
   if (saved && wasSearching) {
     query = "";
@@ -532,6 +602,213 @@ function renderSegments() {
   }));
 }
 
+function renderCaptionTeacher() {
+  const teacher = state?.caption_teacher;
+  if (!captionTeacherPanel) return;
+  if (!teacher?.available) {
+    captionTeacherPanel.hidden = true;
+    captionTeacherRaw.replaceChildren();
+    captionTeacherSanitized.replaceChildren();
+    return;
+  }
+
+  captionTeacherPanel.hidden = false;
+  const tokenCount = teacher.tokens?.length || 0;
+  const proposalCount = teacher.proposals?.length || 0;
+  const dominant = teacher.dominant_shabad_id ? `shabad ${teacher.dominant_shabad_id}` : "";
+  captionTeacherMeta.textContent = [
+    teacher.video_id,
+    dominant,
+    tokenCount ? `${tokenCount} tokens` : "",
+    proposalCount ? `${proposalCount} proposals` : "",
+  ].filter(Boolean).join(" · ");
+
+  const tokens = captionTokensNearCurrentTime(teacher.tokens || []);
+  captionTeacherRaw.replaceChildren(
+    ...(tokens.length ? tokens.map(captionTokenElement) : [captionEmpty("No caption tokens here")])
+  );
+
+  const proposal = currentCaptionProposal();
+  captionTeacherSanitized.replaceChildren(
+    proposal ? captionProposalElement(proposal) : captionEmpty("No canonical word here")
+  );
+}
+
+function captionTokensNearCurrentTime(tokens) {
+  const nowMs = (labelAudio.currentTime || 0) * 1000;
+  return tokens
+    .filter((token) => Number(token.end_ms || 0) >= nowMs - 1500 && Number(token.start_ms || 0) <= nowMs + 3500)
+    .sort((left, right) => Number(left.start_ms || 0) - Number(right.start_ms || 0))
+    .slice(0, 18);
+}
+
+function currentCaptionProposal() {
+  const proposals = state?.caption_teacher?.proposals || [];
+  if (!proposals.length) return null;
+  const nowMs = (labelAudio.currentTime || 0) * 1000;
+  const currentShabad = currentShabadId();
+  const reviewable = proposals
+    .filter(isCaptionProposalReviewable)
+    .filter((proposal) => !currentShabad || !proposal.candidate_shabad_id || proposal.candidate_shabad_id === currentShabad);
+  const active = reviewable
+    .filter((proposal) => Number(proposal.token_start_ms || 0) <= nowMs && Number(proposal.token_end_ms || 0) > nowMs)
+    .sort((left, right) => {
+      const start = Number(right.token_start_ms || 0) - Number(left.token_start_ms || 0);
+      if (start !== 0) return start;
+      const status = statusRank(left.status) - statusRank(right.status);
+      if (status !== 0) return status;
+      const confidence = Number(right.confidence || 0) - Number(left.confidence || 0);
+      if (confidence !== 0) return confidence;
+      return Number(left.token_start_ms || 0) - Number(right.token_start_ms || 0);
+    });
+  if (active.length) return active[0];
+  return reviewable
+    .filter((proposal) => {
+      const start = Number(proposal.token_start_ms || 0);
+      const end = Number(proposal.token_end_ms || 0);
+      return end >= nowMs - 700 && start <= nowMs + 700;
+    })
+    .sort((left, right) => (
+      Math.abs(Number(left.token_start_ms || 0) - nowMs)
+      - Math.abs(Number(right.token_start_ms || 0) - nowMs)
+    ))[0] || null;
+}
+
+function statusRank(status) {
+  if (status === "exact" || status === "matched") return 0;
+  if (status === "orthographic_variant") return 1;
+  if (status === "sequence_safe" || status === "corrected") return 2;
+  if (status === "contextual_guess") return 3;
+  if (status === "unresolved") return 5;
+  return 4;
+}
+
+function isCaptionProposalTrainingSafe(proposal) {
+  return proposal.training_candidate === true
+    || ["exact", "orthographic_variant", "sequence_safe"].includes(proposal.status);
+}
+
+function isCaptionProposalReviewable(proposal) {
+  return isCaptionProposalTrainingSafe(proposal)
+    || ["contextual_guess", "matched", "corrected"].includes(proposal.status);
+}
+
+function captionTokenElement(token) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = [
+    "caption-teacher-item",
+    isMsActive(token.start_ms, token.end_ms) ? "active" : "",
+  ].filter(Boolean).join(" ");
+  item.addEventListener("click", () => seekTo(Number(token.start_ms || 0) / 1000));
+
+  const time = document.createElement("div");
+  time.className = "caption-teacher-time";
+  time.textContent = msRange(token.start_ms, token.end_ms);
+
+  const text = document.createElement("div");
+  text.className = "caption-teacher-text";
+  text.textContent = token.token_text || token.normalized_text || "";
+
+  const meta = document.createElement("div");
+  meta.className = "caption-teacher-subtext";
+  meta.textContent = [token.language, token.normalized_text].filter(Boolean).join(" · ");
+
+  item.append(time, text, meta);
+  return item;
+}
+
+function captionProposalElement(proposal) {
+  const item = document.createElement("button");
+  item.type = "button";
+  const reviewable = isCaptionProposalReviewable(proposal);
+  const tier = proposal.review_tier || (isCaptionProposalTrainingSafe(proposal) ? "training_safe" : "review_only");
+  item.className = [
+    "caption-teacher-item",
+    reviewable ? proposal.status : "unresolved",
+    reviewable ? tier : "",
+    isMsActive(proposal.token_start_ms, proposal.token_end_ms) ? "active" : "",
+  ].filter(Boolean).join(" ");
+  item.addEventListener("click", async () => {
+    seekTo(Number(proposal.token_start_ms || 0) / 1000);
+    if (proposal.candidate_shabad_id && proposal.candidate_shabad_id !== currentShabadId()) {
+      await loadShabad(proposal.candidate_shabad_id);
+    }
+    if (proposal.candidate_line_id) {
+      selectedLineId = proposal.candidate_line_id;
+      renderLines();
+      scrollActiveLineIntoView(proposal.candidate_line_id);
+    }
+  });
+
+  const time = document.createElement("div");
+  time.className = "caption-teacher-time";
+  time.textContent = msRange(proposal.token_start_ms, proposal.token_end_ms);
+
+  const text = document.createElement("div");
+  text.className = "caption-teacher-text";
+  text.textContent = reviewable
+    ? wordsText(proposal.canonical_words)
+    : wordsText(proposal.raw_caption_words);
+
+  const meta = document.createElement("div");
+  meta.className = "caption-teacher-subtext";
+  const location = proposal.candidate_line_id
+    ? `${proposal.candidate_line_id} · words ${proposal.word_start_index}:${proposal.word_end_index}`
+    : "unresolved";
+  meta.textContent = [
+    location,
+    reviewable ? proposal.status : "",
+    reviewable ? tier.replace("_", " ") : "",
+    reviewable ? formatConfidence(proposal.confidence) : "",
+    wordsText(proposal.raw_caption_words),
+  ].filter(Boolean).join(" · ");
+
+  item.append(time, text, meta);
+  return item;
+}
+
+function teacherWordRangeForLine(proposal, lineId) {
+  if (!proposal || proposal.candidate_line_id !== lineId) return null;
+  const start = Number(proposal.word_start_index);
+  const end = Number(proposal.word_end_index);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return null;
+  return { start, end };
+}
+
+function selectedWordRange() {
+  const segment = currentVisibleSegment();
+  if (!segment || segment.word_start_index === "" || segment.word_end_index === "") return null;
+  const start = Number(segment.word_start_index);
+  const end = Number(segment.word_end_index);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return null;
+  return { line_id: segment.line_id, start, end };
+}
+
+function captionEmpty(text) {
+  const empty = document.createElement("p");
+  empty.className = "segment-empty";
+  empty.textContent = text;
+  return empty;
+}
+
+function wordsText(words) {
+  return Array.isArray(words) ? words.filter(Boolean).join(" ") : "";
+}
+
+function formatConfidence(value) {
+  return `${Math.round(Number(value || 0) * 100)}%`;
+}
+
+function isMsActive(startMs, endMs) {
+  const nowMs = (labelAudio.currentTime || 0) * 1000;
+  return nowMs >= Number(startMs || 0) && nowMs < Number(endMs || 0);
+}
+
+function msRange(startMs, endMs) {
+  return `${formatClock(Number(startMs || 0) / 1000)} -> ${formatClock(Number(endMs || 0) / 1000)}`;
+}
+
 function labelSummary(label) {
   const stateText = stateLabel(label.state || "line");
   const range = label.word_start_index !== "" && label.word_end_index !== ""
@@ -572,6 +849,20 @@ function segmentKey(segment) {
     segment.start_s,
     segment.end_s,
     segment.state,
+    segment.word_start_index,
+    segment.word_end_index,
+  ].join("|");
+}
+
+function proposalKey(proposal) {
+  if (!proposal) return "";
+  return [
+    proposal.proposal_id,
+    proposal.candidate_line_id,
+    proposal.word_start_index,
+    proposal.word_end_index,
+    proposal.token_start_ms,
+    proposal.token_end_ms,
   ].join("|");
 }
 
@@ -675,6 +966,7 @@ function updatePlaybackPosition(seconds = labelAudio.currentTime || 0) {
     scrubber.value = String(clamp(seconds, 0, duration));
   }
   syncPlaybackReview();
+  renderCaptionTeacher();
 }
 
 function renderPlaybackState() {
@@ -683,16 +975,22 @@ function renderPlaybackState() {
 
 function syncPlaybackReview({ force = false, scroll = false } = {}) {
   const active = currentVisibleSegment();
+  const teacherProposal = currentCaptionProposal();
   const nextKey = segmentKey(active);
-  if (!force && nextKey === activePlaybackSegmentKey) return;
+  const nextTeacherKey = proposalKey(teacherProposal);
+  if (!force && nextKey === activePlaybackSegmentKey && nextTeacherKey === activeTeacherProposalKey) return;
   activePlaybackSegmentKey = nextKey;
+  activeTeacherProposalKey = nextTeacherKey;
   if (active?.line_id) {
     selectedLineId = active.line_id;
+  } else if (teacherProposal?.candidate_line_id) {
+    selectedLineId = teacherProposal.candidate_line_id;
   }
   renderLines();
   renderSegments();
-  if (scroll || (!labelAudio.paused && active?.line_id)) {
-    scrollActiveLineIntoView(active.line_id);
+  const lineId = active?.line_id || teacherProposal?.candidate_line_id || "";
+  if (scroll || (!labelAudio.paused && lineId)) {
+    scrollActiveLineIntoView(lineId);
   }
 }
 
