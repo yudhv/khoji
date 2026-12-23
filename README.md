@@ -231,6 +231,143 @@ SGGS Gurmukhi line target table, not only against line IDs seen in training. It
 always separates seen-line held-out-video metrics from unseen-line / zero-shot
 full-corpus retrieval metrics.
 
+### YouTube Caption-Teacher Review
+
+Queue YouTube videos for noisy caption-teacher ingestion in:
+
+```text
+data/youtube_caption_teacher_urls.txt
+```
+
+Then download audio, fetch Punjabi `json3` auto-captions, parse token timings,
+and sanitize each caption token against the canonical SGGS Gurmukhi units:
+
+```bash
+PYTHONPATH=src python3 scripts/ingest_youtube_caption_teacher.py \
+  --url-file data/youtube_caption_teacher_urls.txt \
+  --units data/derived/sggs_gurmukhi_units.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl
+```
+
+For each video, the script writes ignored local artifacts under
+`data/phase1/youtube_caption_teacher/<video_id>/`:
+
+- `audio.<ext>`
+- `captions.pa-orig.json3` and/or `captions.pa.json3`
+- `caption_tokens.jsonl`
+- `canonical_alignment_proposals.jsonl`
+- `summary.json`
+- `summary.md`
+
+It also registers the downloaded audio in the recording manifest as a review
+recording. Open the labeler with that `recording_id` to play the YouTube audio
+and review the raw caption tokens against canonical SGGS text. The token-level
+sanitizer keeps the YouTube token timing and word boundaries, while the mobile
+review queue derives phrase-level proposals from whole caption events. Phrase
+proposals search the full SGGS corpus first; nearby shabad context is only a
+soft scoring bonus so inserted lines from outside the locally dominant shabad can
+still win. These are review proposals only, not human gold labels.
+
+### SGPC Harmandir Sahib Kirtan Source
+
+Khoji has a source-specific wrapper for SGPC Sri Amritsar / Harmandir Sahib
+livestream replays. This is the preferred in-domain data path for the first
+serious kirtan model because it gives us a recurring source, consistent audio
+conditions, Punjabi YouTube captions, and future livestreams for held-out
+evaluation.
+
+Queue source URLs in:
+
+```text
+data/sgpc_harmandir_sahib_urls.txt
+```
+
+Scan queued URLs without downloading audio:
+
+```bash
+PYTHONPATH=src python3 scripts/ingest_sgpc_harmandir_sahib.py \
+  --metadata-only
+```
+
+The scanner writes a local source manifest under
+`data/phase1/sgpc_harmandir_sahib/source_manifest.jsonl`. It accepts SGPC
+`Gurbani Kirtan` videos with Punjabi auto-captions, rejects katha/discourse
+titles, and marks ambiguous items for review.
+
+Optionally discover recent channel entries before scanning:
+
+```bash
+PYTHONPATH=src python3 scripts/ingest_sgpc_harmandir_sahib.py \
+  --discover-limit 25 \
+  --metadata-only
+```
+
+Ingest accepted kirtan videos through the caption-teacher path:
+
+```bash
+PYTHONPATH=src python3 scripts/ingest_sgpc_harmandir_sahib.py \
+  --limit 1 \
+  --units data/derived/sggs_gurmukhi_units.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl
+```
+
+After ingestion, start the labeler and pick the `SGPC` recording from the sample
+selector:
+
+```bash
+PYTHONPATH=src python3 -m khoji serve \
+  --corpus data/shabados/sggs.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl
+```
+
+Use whole-video/date splits for model evaluation. Random clip splits leak too
+much from a long livestream and will overstate quality.
+
+For iPhone review over Tailscale, bind the local server to this Mac's Tailscale
+IP and open the mobile review page from Safari:
+
+```bash
+TAILSCALE_IP="$(tailscale ip -4)"
+PYTHONPATH=src python3 -m khoji serve \
+  --corpus data/shabados/sggs.jsonl \
+  --recordings data/phase1/recordings/manifest.jsonl \
+  --host "$TAILSCALE_IP" \
+  --port 8766
+```
+
+Then open:
+
+```text
+http://<tailscale-ip>:8766/mobile-review
+```
+
+The mobile review page streams the registered recording via
+`/api/recording-audio`, jumps proposal-by-proposal through the sanitized Punjabi
+caption artifacts, defaults to an `Unreviewed only` queue for daily phone review,
+can switch back to `All proposals` for audits, and writes review decisions to
+`data/phase1/recordings/<recording_id>.caption_reviews.jsonl`. These mobile
+reviews are a safe audit log; they do not directly rewrite the sequential
+`.line_labels.tsv` file while you are jumping around a long recording.
+An accidental phone tap can be reversed with `Undo`, which appends an `unreview`
+event and returns the proposal to the unreviewed queue without deleting audit
+history.
+
+The mobile endpoint intentionally pages caption proposals and omits the large
+desktop summary payload. The mobile audio element also uses `preload="none"` so a
+long SGPC replay is not fetched just by opening the page; playback and scrubbing
+use the byte-range capable `/api/recording-audio` route. The `Play Clip` button
+uses `/api/proposal-audio` to generate a short MP3 excerpt around the current
+proposal, which is faster on iPhone than repeatedly seeking inside a multi-hour
+recording. The full recording player remains visible as a fallback for manual
+scrubbing.
+
+For mobile review, Khoji now prefers phrase-level caption proposals derived from
+whole YouTube caption events instead of isolated caption words. This avoids
+surfacing misleading one-word anchors such as common `ਹੈ` / `ਨ` matches as
+training-safe labels. Phrase proposals are matched against the full SGGS corpus,
+then softly scored with nearby shabad context and cached beside the caption
+artifacts as `caption_phrase_proposals.v3.jsonl`.
+
 ### Surt ASR Baseline
 
 Khoji can also use `surindersinghssj/surt-small-v3` as an optional ASR fallback for audio that is not in the Phase 1 manifest. This keeps the benchmark path deterministic while allowing arbitrary vocal audio to be transcribed and queried against the complete Shabad OS corpus.

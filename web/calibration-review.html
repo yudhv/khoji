@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Khoji Calibration Review</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="calibration-review-body">
+    <main class="calibration-review-shell">
+      <header class="calibration-review-header">
+        <div>
+          <div class="eyebrow">Khoji Review</div>
+          <h1>Calibration Windows</h1>
+          <p id="calibrationRunMeta" class="shabad-details"></p>
+        </div>
+        <nav class="calibration-header-links" aria-label="Review navigation">
+          <a class="plain-link" href="/mobile-review">Proposals</a>
+          <a class="plain-link" href="/labeler">Labeler</a>
+        </nav>
+      </header>
+
+      <section class="calibration-filters" aria-label="Calibration window filters">
+        <label>
+          <span>Calibration run</span>
+          <select id="calibrationRunSelect">
+            <option value="">Loading runs...</option>
+          </select>
+        </label>
+        <label>
+          <span>Review queue</span>
+          <select id="calibrationQueueSelect">
+            <option value="human_review">Loading queues...</option>
+          </select>
+        </label>
+        <label>
+          <span>Video</span>
+          <select id="calibrationVideoSelect">
+            <option value="">All videos</option>
+          </select>
+        </label>
+        <label>
+          <span>Raw classification</span>
+          <select id="calibrationClassificationSelect">
+            <option value="">All classifications</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="calibration-player" aria-label="Calibration audio">
+        <audio id="calibrationAudio" controls preload="metadata"></audio>
+        <div class="calibration-player-actions">
+          <button id="calibrationBackButton" type="button" aria-label="Back 5 seconds" title="Back 5 seconds">-5s</button>
+          <button id="calibrationPlayButton" type="button">Play Window</button>
+          <button id="calibrationForwardButton" type="button" aria-label="Forward 5 seconds" title="Forward 5 seconds">+5s</button>
+          <a id="calibrationYoutubeLink" class="plain-link calibration-source-link" href="#" target="_blank" rel="noreferrer">YouTube</a>
+        </div>
+      </section>
+
+      <section class="calibration-progress" aria-label="Filtered window progress">
+        <strong id="calibrationCounter">0 / 0</strong>
+        <span id="calibrationCounts">Loading...</span>
+      </section>
+
+      <section class="calibration-window-heading" aria-label="Current calibration window">
+        <button id="calibrationPreviousButton" type="button" aria-label="Previous window" title="Previous window">&larr;</button>
+        <div>
+          <div class="calibration-window-title-row">
+            <span id="calibrationBadge" class="calibration-badge">Loading</span>
+            <strong id="calibrationWindowTime">--:--</strong>
+          </div>
+          <div id="calibrationWindowId" class="calibration-window-id"></div>
+        </div>
+        <button id="calibrationNextButton" type="button" aria-label="Next window" title="Next window">&rarr;</button>
+      </section>
+
+      <section class="calibration-evidence-grid" aria-label="Window evidence">
+        <article class="calibration-evidence model-evidence">
+          <header>
+            <h2>Gemini Audio</h2>
+            <span id="calibrationModelWordCount">0 words</span>
+          </header>
+          <p id="calibrationModelWords"></p>
+        </article>
+        <article class="calibration-evidence sanitizer-evidence">
+          <header>
+            <h2>Canonical Sanitizer</h2>
+            <span id="calibrationSanitizerWordCount">0 words</span>
+          </header>
+          <p id="calibrationSanitizerWords"></p>
+        </article>
+        <article class="calibration-evidence raw-evidence">
+          <header>
+            <h2>YouTube Raw</h2>
+            <span id="calibrationRawWordCount">0 words</span>
+          </header>
+          <p id="calibrationRawWords"></p>
+        </article>
+      </section>
+
+      <section class="calibration-metrics" aria-label="Agreement and corpus evidence">
+        <div class="calibration-metric">
+          <span>Gemini corpus candidate</span>
+          <strong id="calibrationModelShabad">-</strong>
+          <small id="calibrationModelCandidateMeta"></small>
+        </div>
+        <div class="calibration-metric">
+          <span>Sanitizer candidate</span>
+          <strong id="calibrationSanitizerShabad">-</strong>
+          <small id="calibrationSanitizerCandidateMeta"></small>
+        </div>
+        <div class="calibration-metric">
+          <span>Canonical agreement</span>
+          <strong id="calibrationCanonicalAgreement">-</strong>
+          <small id="calibrationCanonicalAgreementMeta"></small>
+        </div>
+        <div class="calibration-metric">
+          <span>Raw agreement</span>
+          <strong id="calibrationRawAgreement">-</strong>
+          <small id="calibrationRawAgreementMeta"></small>
+        </div>
+        <div class="calibration-metric">
+          <span>Unresolved share</span>
+          <strong id="calibrationUnresolvedShare">-</strong>
+          <small id="calibrationReviewTiers"></small>
+        </div>
+        <div class="calibration-metric">
+          <span>Model confidence</span>
+          <strong id="calibrationModelConfidence">-</strong>
+          <small id="calibrationModelStatus"></small>
+        </div>
+      </section>
+
+      <p id="calibrationStatus" class="calibration-status">Loading...</p>
+    </main>
+    <script src="/calibration-review.js"></script>
+  </body>
+</html>

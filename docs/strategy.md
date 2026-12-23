@@ -1,6 +1,6 @@
 # Khoji Strategy
 
-Last updated: 2026-06-17
+Last updated: 2026-10-13
 
 ## Purpose
 
@@ -68,6 +68,26 @@ Public YC reference points:
   <https://www.ycombinator.com/companies/youart>
   <https://www.ycombinator.com/companies/whatnot>
 
+## Venue Operating Problem Statements
+
+The first venue product should be grounded in the real live-production
+environment inside Gurudwaras, not only in the idealized projector workflow.
+
+- Many Gurudwaras route multiple camera feeds into production software that adds
+  news-channel-like bulletins below and beside the video feed. The final feed
+  often goes primarily to YouTube live channels. Khoji has to compete with this
+  existing setup by simplifying it and adding value that the current production
+  software does not provide.
+- The AV stack can include several speakers, an audio mixer, multiple Windows
+  and Mac computers, cameras, projectors, stream encoders, and YouTube
+  distribution. The product should treat this as an overly convoluted stack for
+  a basic job: route camera and projector video, route audio cleanly, and keep
+  the Sangat oriented.
+- Communicating the next program is strategically important to Gurudwara
+  management because future-program awareness keeps people coming to later
+  gatherings. Khoji should make upcoming-program promotion an integral part of
+  the live venue and stream experience, not an afterthought.
+
 ## Initial Product Wedge
 
 Many Gurudwaras already project Gurbani text during Kirtan or Katha. The
@@ -112,6 +132,51 @@ The same alignment feature can then be reused on the phone:
 - While the recording plays, the app shows the relevant Gurbani text.
 - The Sangat gets a better listening and learning experience than raw audio.
 - Recordings from live Gurudwara programs become more discoverable and useful.
+
+## Effortless Home Listening And Connected Platforms
+
+The household experience should build on the familiar habit of switching on the
+TV, opening PTC, and tuning into Kirtan from Harmandir Sahib. Khoji should make
+it just as easy to bring a Gurudwara program into the home: switch on the TV or
+sound system, choose a familiar source, and let it play throughout the day.
+
+Dedicated Android TV and Apple TV apps should eventually make Khoji a natural
+part of this routine. The experience should require very little interaction
+after setup, with easy access to favorite sources, simple remote controls, and
+reliable playback for long listening sessions. People should be able to keep
+Kirtan or Katha playing through their home sound systems without repeatedly
+finding a link or managing playback on a phone.
+
+As participating institutions become available on Khoji, the Sangat should be
+able to tune into their local Gurudwara or any of the Panj Takht in India at any
+time of day when a program is available. Live programming and recordings should
+support this daily listening habit, with a clear distinction between what is
+live now and what is a replay.
+
+The experience should grow across platforms:
+
+- Start with effortless audio access at home, then add live video so viewers
+  can see the program taking place and follow its Gurbani text on the TV.
+- Make donations available directly from the TV experience, with a simple way
+  to support the Gurudwara or performer whose program is playing and a clear
+  donation destination.
+- Build useful smart-speaker interfaces if those devices become a common way
+  to listen daily, including voice access to favorite Gurudwaras and programs.
+  Devices with screens should support video and donations where appropriate.
+- Extend the same experience to future platforms where people spend time
+  listening or watching. Each interface should suit the device, so tuning in
+  feels natural whether the user has a remote, a touchscreen, or voice controls.
+
+The business hypothesis is that easier household access can turn occasional
+link-based listening into a daily relationship with a Gurudwara. The Sangat
+gets a low-effort way to stay connected from home, while Gurudwaras can reach
+listeners around the world and receive donations in the same experience. The
+listening, viewing, and donation flows should reinforce each other, making it
+easy to support a program while staying tuned in.
+
+This is a longer-term distribution strategy. Reliable live projection remains
+the first wedge; TV, smart-speaker, and future-platform apps should extend the
+listening and support experience as the platform matures.
 
 ## Holistic Gurbani Search Experience
 
@@ -171,13 +236,14 @@ The intended loop for phase one is:
 
 1. Khoji provides real-time Gurbani projection for Gurudwaras.
 2. Gurudwaras and performers use Khoji during live Kirtan and Katha.
-3. The app captures high-quality recordings from those sessions.
-4. Recordings become available to the Sangat in a mobile listening experience.
-5. The app displays synchronized Gurbani text while people listen.
-6. Listeners can donate to the Gurudwara or performer.
-7. Khoji takes a small platform slice and sends the rest to the creator or
+3. The live display and stream can communicate the next program clearly.
+4. The app captures high-quality recordings from those sessions.
+5. Recordings become available to the Sangat in a mobile listening experience.
+6. The app displays synchronized Gurbani text while people listen.
+7. Listeners can donate to the Gurudwara or performer.
+8. Khoji takes a small platform slice and sends the rest to the creator or
    institution.
-8. More Gurudwaras and performers are incentivized to use the platform.
+9. More Gurudwaras and performers are incentivized to use the platform.
 
 ## Implications For Future Work
 
@@ -187,10 +253,18 @@ Future technical work should keep this strategy in mind:
   mobile synchronized text.
 - Venue reliability matters because Gurudwaras need the system to work during
   live programs.
+- Existing AV-stack simplification matters because the product must beat a
+  practical incumbent setup of camera feeds, bulletin overlays, audio routing,
+  projectors, computers, and YouTube live output.
+- Upcoming-program communication should be a first-class product surface because
+  management cares about bringing people back to future gatherings.
 - Recording capture, upload, rights, attribution, and payout metadata are core
   product concerns, not side features.
 - The app should eventually support both live local display and asynchronous
   listening.
+- Household distribution should support Android TV, Apple TV, home sound
+  systems, and eventually smart speakers and emerging platforms, with shared
+  source, program, playback, and donation information across those interfaces.
 - The data model should be able to connect a recording to its Gurudwara,
   performer, program type, Gurbani text positions, and donation destination.
 - Search should eventually be built around canonical Gurbani positions, so a
@@ -210,6 +284,10 @@ Future technical work should keep this strategy in mind:
 - The reliability threshold for projection is high. A wrong line on a public
   projector is embarrassing. Khoji needs manual override, confidence gating,
   and `wait` or `uncertain` states.
+- The live-stream incumbent may already feel "good enough" because it has
+  cameras, lower-third-style bulletins, side panels, and YouTube output. Khoji
+  needs a clear simplification and value story before asking a venue to replace
+  or route around it.
 - Donation take rate is culturally sensitive. The internal business analogy can
   be Patreon or creator platforms, but the external framing should probably be
   patronage, seva support, transparent payment infrastructure, or creator
@@ -235,6 +313,10 @@ Useful validation questions:
 - Can three Gurudwaras be convinced to try Khoji during real programming?
 - Will any Gurudwara pay even a small amount, such as $50-$200/month, for
   reliable projector automation?
+- Does Khoji reduce the number of people, computers, or manual steps needed to
+  run the current projector, camera, audio, and YouTube live workflow?
+- Do management teams value built-in next-program announcements enough to treat
+  them as part of the core product?
 - What accuracy and latency are good enough during a real Diwan?
 - Does the product need to run fully offline during the program?
 - Who has authority to approve recording and publishing: the committee, the

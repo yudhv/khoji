@@ -14,7 +14,12 @@
           <h1 id="labelerTitle">Loading recording...</h1>
           <p id="labelerMeta" class="shabad-details"></p>
         </div>
-        <a class="plain-link" href="/">Reader</a>
+        <nav class="labeler-links" aria-label="Labeler navigation">
+          <a class="plain-link" href="/repair-review">Repair audit</a>
+          <a class="plain-link" href="/calibration-review">Calibration windows</a>
+          <a class="plain-link" href="/mobile-review">Mobile review</a>
+          <a class="plain-link" href="/">Reader</a>
+        </nav>
       </header>
 
       <section class="labeler-media" aria-label="Recording controls">
@@ -47,6 +52,23 @@
             <button id="finishButton" class="secondary-button" type="button">Finish</button>
             <button id="resetButton" class="danger-button" type="button">Reset</button>
           </div>
+        </div>
+      </section>
+
+      <section id="captionTeacherPanel" class="caption-teacher-panel" aria-label="Caption teacher review" hidden>
+        <div class="caption-teacher-heading">
+          <h2>Caption Teacher</h2>
+          <span id="captionTeacherMeta"></span>
+        </div>
+        <div class="caption-teacher-grid">
+          <section class="caption-teacher-column" aria-label="Raw YouTube captions">
+            <h3>Raw Captions</h3>
+            <div id="captionTeacherRaw" class="caption-teacher-list"></div>
+          </section>
+          <section class="caption-teacher-column" aria-label="Current canonical word">
+            <h3>Current Canonical Word</h3>
+            <div id="captionTeacherSanitized" class="caption-teacher-list"></div>
+          </section>
         </div>
       </section>
 

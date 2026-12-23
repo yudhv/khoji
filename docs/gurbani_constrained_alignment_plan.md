@@ -1,5 +1,24 @@
 # Gurbani-Constrained Audio Alignment Plan
 
+## Current Experiment and Collection Plan
+
+Direction update, 2026-10-09: native iPhone collection is dropped. Use the
+[YouTube-first bulk labeling plan](youtube_bulk_labeling_plan.md) for the active
+data track: reuse downloaded SGPC audio/captions, audit existing teacher evidence,
+and produce acoustically checked canonical line spans. Subscription-backed text
+review is useful but is not direct listening; the tested audio attachment path
+was unsupported. Model-generated labels remain distinct from human gold.
+
+As of 2026-10-08, the frozen EmbeddingGemma 2 audio/text experiment has completed;
+fine-tuning and native iPhone collection have not. The next proposed sequence,
+measured retrieval-manifest inventory, exact-line evaluation gates, and positive/negative
+sampling design are in the
+[fine-tuning and collection plan](embeddinggemma2_finetuning_and_collection_plan.md).
+It preserves this document's Gurmukhi-only, shabad-first architecture. Its current
+baseline evidence supersedes earlier estimates of usable training-data volume.
+The YouTube plan additionally inventories a separate 51-hour teacher-evidence
+pool; that pool is not yet a verified exact-line training set.
+
 ## Purpose
 
 Build the next Khoji model track around a Gurmukhi-only, canonical Guru Granth Sahib
@@ -717,6 +736,221 @@ Status as of 2026-06-03:
   should replace the acoustic feature source or projection head before adding a
   graph decoder.
 
+### Next Executable Ticket: YouTube Caption-Teacher Alignment
+
+Goal:
+
+```text
+Use timed YouTube Punjabi auto-captions as noisy word/phrase timing suggestions,
+then sanitize them against the canonical SGGS Gurmukhi graph before review.
+```
+
+This is the bridge from line-level labels to richer word/phrase supervision. It does
+not make YouTube captions ground truth. It uses them as a teacher signal that can be
+accepted, corrected, or rejected.
+
+Motivation:
+
+- The HF caption dataset gives useful line-level silver labels, but it usually does
+  not provide reliable word, phrase, akhar, or phonetic-feature timings.
+- YouTube `json3` auto-caption tracks can contain word-ish segments with token
+  offsets. For the downloaded test video `zqp-GMgkxgI`, the Punjabi caption track
+  had 6,075 non-newline caption segments and 4,860 segments with token offsets.
+- Around `t=1138s`, the captions produced repeated Gurbani-like word groups such as
+  `ਵਡਭਾਗੀ`, `ਹਰਿ ਪਾਇਆ`, and `ਜਨ ਨਾਨਕ ਨਾਮ ਵਿਗਾਸੇ`. These are not gold labels, but
+  they are useful alignment proposals.
+- A canonical sanitizer can remove or downweight words that do not fit the selected
+  shabad and can map noisy caption words to canonical Gurmukhi words when confidence
+  is high.
+
+Input:
+
+- A YouTube URL selected by the user.
+- Or a repo-tracked URL queue file:
+
+```text
+data/youtube_caption_teacher_urls.txt
+```
+
+- Preferred in-domain source queue:
+
+```text
+data/sgpc_harmandir_sahib_urls.txt
+```
+
+- Canonical SGGS Gurmukhi unit corpus.
+- Canonical line/phrase target table.
+
+Implementation:
+
+- Add a caption-teacher ingestion script:
+
+```text
+scripts/ingest_youtube_caption_teacher.py
+```
+
+- Add a SGPC/Harmandir Sahib source wrapper:
+
+```text
+scripts/ingest_sgpc_harmandir_sahib.py
+```
+
+- The script should be end-to-end from URL:
+  - accept `--url`
+  - accept `--url-file data/youtube_caption_teacher_urls.txt`
+  - read one URL per non-comment line from the queue file
+  - call `yt-dlp` to download a dataset-useful audio format
+  - download Punjabi `pa-orig` and `pa` auto-caption tracks when available
+  - prefer `json3` captions because they preserve token offsets
+  - save all downloaded and derived artifacts inside the repo-local data tree
+- Default output location:
+
+```text
+data/phase1/youtube_caption_teacher/<video_id>/
+```
+
+- Store raw and intermediate artifacts separately:
+  - `audio.<ext>`
+  - `captions.pa-orig.json3`
+  - `captions.pa.json3`
+  - `caption_tokens.jsonl`
+  - `canonical_alignment_proposals.jsonl`
+  - `summary.json`
+  - `summary.md`
+- Keep these artifacts ignored by default under `data/phase1/*` unless they are
+  intentionally promoted for review or committed with explicit approval.
+- Parse `json3` caption events into a timed token stream:
+  - `token_text`
+  - `start_ms`
+  - estimated `end_ms`
+  - caption language
+  - source video ID
+  - raw event/segment metadata
+- Normalize caption Gurmukhi without using English transliteration:
+  - strip speaker markers such as `>>`
+  - remove caption artifacts such as `<unk>`
+  - normalize punctuation and whitespace
+  - preserve original token text for audit
+- Retrieve candidate canonical shabad/line windows from caption token windows.
+- Align noisy caption tokens to canonical shabad words:
+  - allow insertions for ASR hallucinated words
+  - allow deletions for missed canonical words
+  - allow repeats for sung repetition
+  - score by normalized Gurmukhi word match, akhar/unit overlap, and canonical order
+- Emit separate pseudo-label artifacts, never gold labels:
+  - source type: `youtube_auto_caption_teacher`
+  - source video ID
+  - candidate `shabad_id`
+  - candidate `line_id`
+  - optional `word_start_index` / `word_end_index`
+  - token start/end times
+  - confidence
+  - alignment reason
+  - raw caption words
+  - canonical words
+- Add a labeler review path where caption-teacher proposals can be accepted,
+  corrected, or rejected.
+
+Status as of 2026-07-02:
+
+- Added a mobile-first caption review surface at `/mobile-review`.
+- The page is designed for iPhone over Tailscale: native audio controls, large
+  proposal navigation buttons, per-proposal play/loop controls, and one-tap
+  accept/reject/uncertain decisions.
+- The mobile page defaults to an `Unreviewed only` queue so long SGPC recordings
+  can be reviewed in short daily sessions, while `All proposals` remains
+  available for audits.
+- Mobile review state is paged and compact: the phone gets a limited queue of
+  reviewable proposals instead of the full long-recording proposal file, and
+  audio uses `preload="none"` plus range requests to avoid fetching a full replay
+  on page load.
+- `Play Clip` uses a server-generated `/api/proposal-audio` MP3 excerpt around
+  the active proposal, while the full `/api/recording-audio` player remains
+  available for manual scrubbing. This keeps the iPhone review loop short and
+  responsive even when the source recording is several hours long.
+- Mobile review now prefers cached phrase-level caption proposals
+  (`caption_phrase_proposals.v3.jsonl`) over the original one-token sanitizer
+  proposals. The phrase layer groups a YouTube caption event, strips bracketed
+  noise such as `[ਗੀਤ ਗਾਉਣਾ]`, searches the full canonical corpus, and applies
+  nearby shabad context only as a soft score bonus before sending the item to the
+  phone. This is necessary because a multi-hour SGPC broadcast can contain many
+  shabads and occasional inserted lines from outside the locally dominant shabad.
+- Mobile review decisions are written as append-only audit events in
+  `<recording_id>.caption_reviews.jsonl` beside the recording manifest. This
+  avoids corrupting sequential `.line_labels.tsv` files when reviewing proposals
+  out of chronological order.
+- Mobile review supports append-only undo: an accidental tap writes an `unreview`
+  event, removes the proposal from the active latest-status map, and returns it
+  to the unreviewed queue without deleting the original audit event.
+- Corrected line choices can be recorded from the current shabad line list or
+  full-corpus search results.
+- The next step is a gold-label promotion/export tool that converts reviewed
+  accepted/corrected proposal events into training labels with explicit rules.
+
+### SGPC / Harmandir Sahib In-Domain Corpus
+
+The first serious recurring corpus should be SGPC Sri Amritsar / Harmandir Sahib
+livestream replays, not scattered YouTube kirtan. This deliberately narrows the
+first production target:
+
+```text
+Harmandir Sahib livestream/replay audio -> canonical shabad/line tracking
+```
+
+Why this is the right wedge:
+
+- consistent channel, room, microphones, and broadcast chain
+- recurring daily source for new data
+- long kirtan sessions with Punjabi auto-caption tracks
+- future livestreams can become true held-out evaluation
+- source-specific quality can be measured before generalizing to all kirtan
+
+Source filtering:
+
+- accept: SGPC `Gurbani Kirtan` titles with Punjabi `pa`/`pa-orig` captions
+- reject for the kirtan model: `Katha`, `Hukamnama Katha`, `discourse`, and similar
+  speech/discourse titles
+- review manually: SGPC videos with ambiguous titles or missing caption metadata
+
+Data discipline:
+
+- keep the SGPC source manifest separate from generated labels
+- keep YouTube captions as teacher/silver proposals, never as gold labels
+- review selected proposals in the labeler before promoting them
+- split by whole video/date, not random clips
+- report SGPC in-domain performance separately from broader kirtan performance
+
+Train/evaluate shape:
+
+```text
+older SGPC replay dates -> train
+newer held-out replay dates -> dev
+future livestream/replay date -> test
+```
+
+Katha/discourse videos should stay out of positive kirtan training for now. Later
+they can become useful negative/out-of-domain examples for `non_kirtan`,
+`no_gurbani_line`, or a separate katha quote-detection track.
+
+Acceptance:
+
+- Given only a YouTube URL, the script downloads the audio plus Punjabi auto-caption
+  files and writes all raw/intermediate outputs under
+  `data/phase1/youtube_caption_teacher/<video_id>/`.
+- Given `--url-file data/youtube_caption_teacher_urls.txt`, the script processes each
+  non-comment URL in the file and writes one output directory per video.
+- The output is a reviewable JSONL artifact kept separate from human gold labels
+  and HF silver labels.
+- The segment around `t=1138s` produces timed caption-token proposals and canonical
+  candidate matches for the repeated word groups observed there.
+- Every emitted proposal includes provenance, confidence, and raw caption text.
+- Low-confidence or non-canonical caption text is marked as unresolved instead of
+  being forced into SGGS.
+- The model-facing alignment path remains Gurmukhi/canonical-unit only. It does not
+  use English translation, English transliteration, or generated text.
+- These teacher labels are used to improve word/phrase supervision only after a
+  small reviewed subset estimates precision.
+
 ## Phase 5: Constrained Decoder
 
 Goal:
@@ -915,13 +1149,21 @@ audio class.
    - complete SGGS Gurmukhi line/phrase index -> candidate universe
    - hard negatives -> retrieval metrics
    - seen-line and unseen-line held-out-video reports
-10. Train or tune the audio-to-Gurmukhi-line/phrase retrieval baseline only after
-    the harness is producing stable reports.
-11. Generate separated high-confidence pseudo-label artifacts from unlabeled audio.
-12. Build the constrained decoder/tracker on top of graph and retrieval scores.
-13. Tune tracker transition penalties from replayed labels.
-14. Add offline policy optimization only if it beats the supervised tracker baseline.
-15. Add frame-level CTC/unit modeling only after enough labels exist.
+10. Build the YouTube caption-teacher alignment track:
+    - accept a user-selected YouTube URL or the repo URL queue file
+      `data/youtube_caption_teacher_urls.txt`
+    - download useful audio and Punjabi auto-captions with `yt-dlp`
+    - save raw and derived artifacts under `data/phase1/youtube_caption_teacher/`
+    - parse Punjabi `json3` auto-caption token timings
+    - sanitize noisy caption words against canonical SGGS Gurmukhi words
+    - emit reviewable word/phrase pseudo-labels with provenance and confidence
+11. Train or tune the audio-to-Gurmukhi-line/phrase retrieval baseline only after
+    the harness and caption-teacher reports are producing stable evidence.
+12. Generate separated high-confidence pseudo-label artifacts from unlabeled audio.
+13. Build the constrained decoder/tracker on top of graph and retrieval scores.
+14. Tune tracker transition penalties from replayed labels.
+15. Add offline policy optimization only if it beats the supervised tracker baseline.
+16. Add frame-level CTC/unit modeling only after enough labels exist.
 
 This order gives useful diagnostics early while still moving toward the real target
 architecture.

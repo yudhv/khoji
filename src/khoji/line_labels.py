@@ -116,6 +116,7 @@ def apply_line_click(
     phrase_note: str = "",
     text: str | None = None,
     word_units: list[str] | None = None,
+    replace_active: bool = False,
 ) -> list[dict[str, Any]]:
     if time_s < 0:
         raise ValueError("Label timestamp must be >= 0")
@@ -127,6 +128,22 @@ def apply_line_click(
         word_count=len(word_units or []),
     )
     segments = label_segments(rows)
+    if replace_active:
+        replaced = _replace_active_segment(
+            segments,
+            shabad,
+            line,
+            recording_id=recording_id,
+            audio_path=audio_path,
+            time_s=time_s,
+            state=label_state,
+            word_start_index=word_start,
+            word_end_index=word_end,
+            phrase_note=phrase_note,
+            text=text,
+        )
+        if replaced:
+            return segments
     _close_open_segment(segments, time_s)
     segments.append(
         _segment_row(
@@ -217,6 +234,49 @@ def _close_open_segment(rows: list[dict[str, Any]], time_s: float) -> None:
     if time_s < start_s:
         raise ValueError("Label timestamp cannot move backward")
     last["end_s"] = format_seconds(time_s)
+
+
+def _replace_active_segment(
+    rows: list[dict[str, Any]],
+    shabad: Shabad,
+    line: Line,
+    *,
+    recording_id: str,
+    audio_path: str,
+    time_s: float,
+    state: str,
+    word_start_index: str,
+    word_end_index: str,
+    phrase_note: str,
+    text: str | None,
+) -> bool:
+    for index, row in enumerate(rows):
+        start_s = _parse_seconds(row.get("start_s", "0"))
+        raw_end = str(row.get("end_s", "")).strip()
+        end_s = float("inf") if not raw_end else _parse_seconds(raw_end)
+        if time_s < start_s or time_s >= end_s:
+            continue
+        replacement = _segment_row(
+            shabad,
+            line,
+            recording_id=recording_id,
+            audio_path=audio_path,
+            sequence=index + 1,
+            start_s=start_s,
+            end_s=raw_end,
+            state=state,
+            word_start_index=word_start_index,
+            word_end_index=word_end_index,
+            phrase_note=phrase_note,
+            segment_type=str(row.get("segment_type", "vocal")),
+            include_in_eval=str(row.get("include_in_eval", "yes")),
+            text=text,
+            notes=str(row.get("notes", "")),
+        )
+        replacement["segment_id"] = row.get("segment_id") or replacement["segment_id"]
+        rows[index] = replacement
+        return True
+    return False
 
 
 def _line_by_id(shabad: Shabad, line_id: str) -> Line:

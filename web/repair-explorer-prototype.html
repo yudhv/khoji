@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Khoji | Dataset explorer</title>
+  <link rel="stylesheet" href="/repair-explorer-prototype.css">
+  <script defer src="/vendor/plotly-basic-2.35.2.min.js"></script>
+  <script defer src="/vendor/lucide-0.468.0.min.js"></script>
+  <script defer src="/repair-explorer-prototype.js"></script>
+  <script defer src="/repair-explorer-editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">khoji<span>Dataset explorer</span></a>
+    <nav><a id="exportCorrections" href="#" download="correction-examples.json" title="Download correction examples"><i data-lucide="download"></i>Corrections</a><a id="auditNav" href="/repair-review">Repair audit <i data-lucide="arrow-up-right"></i></a></nav>
+  </header>
+  <main>
+    <section class="dataset-heading">
+      <div><p class="eyebrow">SGPC / CACHED REPAIR PILOT</p><h1>Listen to the dataset</h1></div>
+      <div id="stats" class="stats" aria-live="polite"></div>
+    </section>
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="Dataset view">
+        <button role="tab" data-view="timeline"><i data-lucide="gantt-chart"></i>Timeline</button>
+        <button role="tab" data-view="coverage"><i data-lucide="grid-3x3"></i>Coverage</button>
+        <button role="tab" data-view="similarity"><i data-lucide="scatter-chart"></i>Similarity</button>
+      </div>
+      <label class="search"><i data-lucide="search"></i><input id="search" type="search" placeholder="Search Gurbani or ID" aria-label="Search Gurbani or ID"></label>
+      <select id="recordingFilter" aria-label="Recording"><option value="">All recordings</option></select>
+      <select id="statusFilter" aria-label="Proposal status"><option value="">All windows</option><option value="has_proposals">With proposals</option><option value="quarantined">Quarantined</option><option value="changed">Changed assignments</option><option value="reviewed">Audited</option><option value="corrected">Human edited</option></select>
+      <button id="resetFilters" class="icon-button" title="Reset filters" aria-label="Reset filters"><i data-lucide="filter-x"></i></button>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div class="workspace">
+      <section id="visualization" class="exploration" aria-label="Dataset visualization" aria-busy="true">
+        <div class="section-heading"><div><h2 id="viewTitle">Recording timeline</h2><p id="viewMeta" class="muted">Loading repair data...</p></div><div id="viewControls"></div></div>
+        <div id="legend" class="legend"></div>
+        <div id="timelineView" class="view"><div id="timelinePlot" class="plot"></div><section class="line-timeline"><div class="section-heading"><h3>Line intervals</h3><span id="detailMeta" class="muted"></span></div><div id="detailTimeline"></div></section></div>
+        <div id="coverageView" class="view" hidden><div class="coverage-scroll"><table id="coverageTable"></table></div><p id="coverageEmpty" class="empty" hidden>No proposed canonical lines in this selection.</p></div>
+        <div id="similarityView" class="view" hidden><div id="similarityPlot" class="plot"></div><p id="similarityUnavailable" class="empty" hidden>Audio features are unavailable for this run.</p></div>
+        <section class="queue-section" aria-label="Selected audio playlist">
+          <div class="section-heading"><div><h2 id="queueTitle">Audio windows</h2><p id="queueMeta" class="muted"></p></div><button id="clearSelection" class="quiet-button" hidden>Clear selection</button></div>
+          <div id="queue" class="queue" role="list"></div>
+        </section>
+      </section>
+      <aside class="reader" aria-label="Selected recording and canonical source">
+        <div class="reader-top"><span class="eyebrow">NOW SELECTED</span><span id="selectionStatus" class="status-tag"></span></div>
+        <h2 id="clipTitle">Select an audio window</h2><p id="clipMeta" class="muted"></p>
+        <div class="waveform-wrap"><canvas id="waveform" height="84" aria-label="Audio waveform" role="img"></canvas><input id="waveSeek" type="range" min="0" max="30" step="0.01" value="0" aria-label="Seek selected audio"></div>
+        <div id="intervals" class="intervals" aria-label="Caption-estimated intervals"></div>
+        <div class="reader-caption"><span id="timingStatus">Caption-estimated timing</span><span id="position"></span></div>
+        <div class="shabad-heading"><h3>Canonical source</h3><select id="shabadChoice" aria-label="Canonical shabad"></select></div>
+        <p id="currentPhrase" class="current-phrase" lang="pa"></p>
+        <div class="edit-actions"><button id="editLabel" class="command-button" disabled><i data-lucide="pencil"></i>Edit label</button><button id="addInterval" class="command-button" disabled><i data-lucide="plus"></i>Add interval</button></div>
+        <p id="correctionNotice" class="muted" role="status"></p>
+        <div id="shabad" class="shabad"></div>
+        <details class="evidence" id="correctionHistory"><summary>Edit history <span id="historyCount">0</span></summary><div id="historyList"></div></details>
+        <details class="evidence"><summary>Compare evidence</summary><h4>Cached audio transcript</h4><p id="teacher" lang="pa"></p><h4>YouTube captions</h4><p id="captions" lang="pa"></p><h4>Disposition</h4><p id="reasons"></p></details>
+        <a id="auditClip" class="audit-link" href="/repair-review">Audit this window <i data-lucide="arrow-up-right"></i></a>
+      </aside>
+    </div>
+  </main>
+  <dialog id="labelEditor" aria-labelledby="editorTitle">
+    <form id="correctionForm">
+      <div class="editor-header"><div class="editor-heading"><div><h2 id="editorTitle">Edit interval</h2><p id="editorSource" class="muted"></p></div><button id="closeEditor" type="button" class="icon-button" title="Close without saving" aria-label="Close without saving"><i data-lucide="x"></i></button></div>
+        <div class="editor-player"><button type="button" id="editPlay" class="icon-button" title="Play or pause" aria-label="Play or pause"><i data-lucide="play"></i></button><button type="button" id="editReplay" class="icon-button" title="Replay draft interval" aria-label="Replay draft interval"><i data-lucide="rotate-ccw"></i></button><input id="editSeek" type="range" min="0" step="0.01" value="0" aria-label="Seek audio while editing"><output id="editPosition"></output></div>
+      </div>
+      <fieldset id="editorFields">
+        <label class="field">Interval<select id="editInterval" aria-label="Interval to edit"></select></label>
+        <div class="time-fields"><label class="field">Start (clip seconds)<span><input id="editStart" type="number" step="0.001" min="0" required><button type="button" id="setStart" class="icon-button" title="Set start at playhead" aria-label="Set start at playhead"><i data-lucide="bracket"></i></button></span></label><label class="field">End (clip seconds)<span><input id="editEnd" type="number" step="0.001" min="0" required><button type="button" id="setEnd" class="icon-button" title="Set end at playhead" aria-label="Set end at playhead"><i data-lucide="bracket"></i></button></span></label></div>
+        <div class="edit-actions"><button type="button" id="wholeClip" class="command-button"><i data-lucide="expand"></i>Whole clip</button><button type="button" id="splitInterval" class="command-button"><i data-lucide="scissors"></i>Split at playhead</button><button type="button" id="mergeInterval" class="command-button"><i data-lucide="combine"></i>Merge intervals</button><button type="button" id="cancelOperation" class="command-button" hidden><i data-lucide="undo-2"></i>Cancel operation</button></div>
+        <div id="splitSummary" class="editor-before" hidden><h3>Left side</h3><p id="splitLeft" lang="pa"></p><h3>Right side</h3></div>
+        <div id="mergeControls" hidden><label class="field">Merge with<select id="mergeWith" aria-label="Merge with interval"></select></label><label id="mergeGapField" class="check-field" hidden><input id="confirmMergeGap" type="checkbox">I listened to the gap; the same label applies throughout.</label></div>
+        <div class="editor-before"><h3>Before</h3><p id="editBefore" lang="pa"></p></div>
+        <label class="field">Assignment<select id="editAssignment"><option value="line">SGGS canonical line</option><option value="outside_sggs">Outside SGGS</option><option value="unclear_audio">Unclear audio</option><option value="waheguru_chant">Actual Waheguru chanting</option><option value="uncertain">Uncertain line / needs review</option><option value="unassigned" hidden>Legacy unassigned / needs review</option></select></label>
+        <label id="outsideSourceField" class="field" hidden>Outside-SGGS source<select id="outsideSource"><option value="other">Other / source not specified</option><option value="ardaas">Ardaas</option><option value="dasam_granth">Dasam Granth</option><option value="bhai_gurdas_vaaran">Bhai Gurdas Vaaran</option></select></label>
+        <section id="canonicalPicker">
+          <label class="search"><i data-lucide="search"></i><input id="editSearch" type="search" placeholder="Search canonical Gurbani or initials" aria-label="Search canonical Gurbani or initials" autocomplete="off"></label>
+          <p id="searchStatus" class="muted" role="status"></p><div id="editResults" class="edit-results"></div>
+          <div class="section-heading"><h3>Full shabad</h3><span id="editShabadId" class="muted"></span></div><div id="editShabad" class="edit-shabad"></div>
+        </section>
+        <div class="editor-after"><h3>After</h3><p id="editAfter" lang="pa"></p></div>
+        <label class="check-field"><input id="editListened" type="checkbox" required>I listened to this interval.</label>
+        <label class="check-field"><input id="editTiming" type="checkbox"><span id="timingLabel">I checked both interval boundaries.</span></label>
+        <label class="check-field" id="negativeField" hidden><input id="editNegative" type="checkbox">The previous line(s) are not sung anywhere in this corrected interval.</label>
+        <label class="check-field" id="replaceField" hidden><input id="confirmReplace" type="checkbox"><span id="replaceSummary"></span></label>
+        <label class="field">Audio kind<select id="editKind"><option value="not_checked">Not checked</option><option value="kirtan">Kirtan</option><option value="recitation">Recitation / paath</option><option value="speech">Speech</option><option value="instrumental">Instrumental</option><option value="uncertain">Uncertain</option></select></label>
+        <label class="field">Note (optional)<textarea id="editNote" rows="2" maxlength="2000"></textarea></label>
+      </fieldset>
+      <p id="editError" class="error" role="alert" hidden></p>
+      <div class="editor-footer"><button id="cancelEditor" type="button" class="command-button">Cancel</button><button id="saveCorrection" type="submit" class="command-button primary"><i data-lucide="save"></i>Save correction</button></div>
+    </form>
+  </dialog>
+  <footer class="transport" aria-label="Shared audio player">
+    <div class="transport-track"><i data-lucide="audio-lines"></i><div><strong id="playingTitle">No window selected</strong><span id="playingMeta"></span></div></div>
+    <div class="transport-buttons"><button id="previous" class="icon-button" title="Previous in playlist" aria-label="Previous in playlist"><i data-lucide="skip-back"></i></button><button id="replay" class="icon-button" title="Replay selected interval" aria-label="Replay selected interval"><i data-lucide="rotate-ccw"></i></button><button id="next" class="icon-button" title="Next in playlist" aria-label="Next in playlist"><i data-lucide="skip-forward"></i></button></div>
+    <audio id="audio" controls preload="metadata"></audio>
+    <div class="play-options"><label><input id="loop" type="checkbox">Loop interval</label><label><input id="autoAdvance" type="checkbox">Auto-next</label></div>
+  </footer>
+  <nav class="variant-switcher" aria-label="Compare views"><button id="previousView" class="icon-button" title="Previous view" aria-label="Previous view"><i data-lucide="chevron-left"></i></button><span id="variantLabel">01 / Timeline</span><button id="nextView" class="icon-button" title="Next view" aria-label="Next view"><i data-lucide="chevron-right"></i></button></nav>
+</body>
+</html>

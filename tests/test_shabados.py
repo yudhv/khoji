@@ -53,6 +53,22 @@ class ShabadOsImportTests(unittest.TestCase):
             self.assertEqual(info["sources"][0]["name_english"], "Sri Guru Granth Sahib Ji")
             self.assertEqual(info["languages"][0]["name_english"], "English")
 
+    def test_non_sggs_source_uses_collision_safe_prefix_without_translations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "fixture.sqlite"
+            _create_fixture(db_path)
+
+            shabads = load_shabados_v4(
+                db_path,
+                source_name="Sri Dasam Granth",
+                translation_sources=(),
+            )
+
+            self.assertEqual(len(shabads), 1)
+            self.assertEqual(shabads[0].shabad_id, "SRIDASAMGRAN:BBB")
+            self.assertEqual(shabads[0].lines[0].line_id, "SRIDASAMGRAN:L101")
+            self.assertEqual(shabads[0].lines[0].metadata["translations"], [])
+
 
 def _create_fixture(path: Path) -> None:
     connection = sqlite3.connect(path)
@@ -146,26 +162,31 @@ def _create_fixture(path: Path) -> None:
     connection.executescript(
         """
         insert into sources values
-            (1, 'SRI gurU gRMQ swihb jI', 'Sri Guru Granth Sahib Ji', 1430, 'Ang', 'AMg');
+            (1, 'SRI gurU gRMQ swihb jI', 'Sri Guru Granth Sahib Ji', 1430, 'Ang', 'AMg'),
+            (2, 'SRI dsm gRMQ', 'Sri Dasam Granth', 1428, 'Panna', 'pMnw');
         insert into languages values
             (1, 'AMgryzI', 'English', 'English'),
             (2, 'pMjwbI', 'Punjabi', 'ਪੰਜਾਬੀ');
         insert into writers values
             (1, 'mhlw 9', 'Guru Tegh Bahadur');
         insert into sections values
-            (1, 'DnwsrI', 'Dhanaasree', '', 660, 695, 1);
+            (1, 'DnwsrI', 'Dhanaasree', '', 660, 695, 1),
+            (2, 'jwp', 'Jaap', '', 1, 10, 2);
         insert into line_types values
             (2, 'isrlyK', 'Sirlekh'),
             (3, 'rhwau', 'Rahao'),
             (4, 'pMkqI', 'Pankti');
         insert into shabads values
-            ('AAA', 1, 1, 1, null, 1234, 10);
+            ('AAA', 1, 1, 1, null, 1234, 10),
+            ('BBB', 2, 1, 2, null, 2234, 20);
         insert into lines values
             ('L001', 'AAA', 684, 1, 'krbkj', null, 'kwhy ry bn Kojn jweI ]', null, null, 4, 100),
-            ('L002', 'AAA', 684, 2, 'snsatss', null, 'srb invwsI sdw Alypw; qohI sMig smweI ]1] rhwau ]', null, null, 3, 101);
+            ('L002', 'AAA', 684, 2, 'snsatss', null, 'srb invwsI sdw Alypw; qohI sMig smweI ]1] rhwau ]', null, null, 3, 101),
+            ('L101', 'BBB', 1, 1, 'csnh', null, 'c`R c`R nwQ hY ]', null, null, 4, 200);
         insert into transliterations values
             ('L001', 1, 'kahe re ban khojan jai'),
-            ('L002', 1, 'sarab nivasi sada alepa tohi sang samai rahao');
+            ('L002', 1, 'sarab nivasi sada alepa tohi sang samai rahao'),
+            ('L101', 1, 'chakar chihan ar baran jat ar pat nahin');
         insert into translation_sources values
             (1, 'Sant Singh', 'Dr. Sant Singh Khalsa', 1, 1),
             (2, 'Sahib Singh', 'Prof. Sahib Singh', 1, 2);
@@ -182,4 +203,3 @@ def _create_fixture(path: Path) -> None:
 
 if __name__ == "__main__":
     unittest.main()
-

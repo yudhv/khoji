@@ -1,0 +1,14 @@
+# Khoji YouTube caption-teacher URL queue.
+#
+# Add one YouTube URL per non-comment line. The ingestion script should read this
+# file, download useful audio plus Punjabi auto-caption JSON3 tracks, and write
+# raw/derived outputs under data/phase1/youtube_caption_teacher/<video_id>/.
+#
+# Lines beginning with "#" are ignored.
+
+https://www.youtube.com/watch?v=AkmxRoC3R20
+https://www.youtube.com/watch?v=sX4CD7Pm-LM
+https://www.youtube.com/watch?v=QjMKgMyEoJg
+https://www.youtube.com/watch?v=ir346KJ42cY
+https://www.youtube.com/watch?v=Earrckq6DE0
+https://www.youtube.com/watch?v=br9TkouWpRc

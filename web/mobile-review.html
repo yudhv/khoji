@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Khoji Mobile Review</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="mobile-review-body">
+    <main class="mobile-review-shell">
+      <header class="mobile-review-header">
+        <div>
+          <div class="eyebrow">Khoji Review</div>
+          <h1 id="mobileReviewTitle">Loading...</h1>
+          <p id="mobileReviewMeta" class="shabad-details"></p>
+        </div>
+        <nav class="calibration-header-links" aria-label="Review navigation">
+          <a class="plain-link" href="/calibration-review">Windows</a>
+          <a class="plain-link" href="/labeler">Desktop</a>
+        </nav>
+      </header>
+
+      <section class="mobile-review-picker" aria-label="Recording picker">
+        <label>
+          <span>Recording</span>
+          <select id="mobileRecordingSelect">
+            <option value="">Loading recordings...</option>
+          </select>
+        </label>
+        <label>
+          <span>Review mode</span>
+          <select id="mobileReviewMode">
+            <option value="unreviewed">Unreviewed only</option>
+            <option value="all">All proposals</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="mobile-player" aria-label="Audio review controls">
+        <audio id="mobileReviewAudio" controls preload="none"></audio>
+        <div class="mobile-player-buttons">
+          <button id="mobileBackButton" type="button">-5s</button>
+          <button id="mobilePlayClipButton" type="button">Play Segment</button>
+          <button id="mobileForwardButton" type="button">+5s</button>
+          <button id="mobileLoopButton" type="button" aria-pressed="false">Loop Off</button>
+        </div>
+      </section>
+
+      <section class="mobile-review-progress" aria-label="Review progress">
+        <div id="mobileProposalCounter">0 / 0</div>
+        <div id="mobileReviewCounts"></div>
+      </section>
+
+      <details class="mobile-diagnostics">
+        <summary>Diagnostics</summary>
+        <button id="mobileSelfTestButton" type="button">Run Self Test</button>
+        <pre id="mobileDiagnostics">Loading...</pre>
+      </details>
+
+      <section class="mobile-proposal-card" aria-label="Current proposal">
+        <div class="mobile-proposal-topline">
+          <button id="mobilePreviousProposalButton" type="button">Prev</button>
+          <span id="mobileProposalTime">--:--</span>
+          <button id="mobileNextProposalButton" type="button">Next</button>
+        </div>
+        <div id="mobileReviewBadge" class="mobile-review-badge">Unreviewed</div>
+        <h2 id="mobileCanonicalWords">No proposal</h2>
+        <div class="mobile-phrase-grid" aria-label="Caption phrase and selected line">
+          <div>
+            <div class="mobile-phrase-label">Caption Phrase</div>
+            <p id="mobileRawWords" class="mobile-raw-caption"></p>
+          </div>
+          <div>
+            <div class="mobile-phrase-label">Selected Line</div>
+            <p id="mobileSelectedLineWords" class="mobile-selected-line"></p>
+          </div>
+        </div>
+        <p id="mobileProposalMeta" class="mobile-proposal-meta"></p>
+      </section>
+
+      <section class="mobile-review-actions" aria-label="Review actions">
+        <button id="mobileAcceptButton" class="mobile-action accept" type="button">Accept</button>
+        <button id="mobileRejectButton" class="mobile-action reject" type="button">Reject</button>
+        <button id="mobileUncertainButton" class="mobile-action uncertain" type="button">Uncertain</button>
+        <button id="mobileUndoButton" class="mobile-action undo" type="button" disabled>Undo</button>
+      </section>
+
+      <section class="mobile-correct-panel" aria-label="Correct proposal">
+        <h2>Full Shabad</h2>
+        <div class="mobile-search-row">
+          <input id="mobileLineSearch" type="search" placeholder="Search SGGS to correct line" autocomplete="off" />
+        </div>
+        <div id="mobileSearchResults" class="mobile-line-list"></div>
+        <div id="mobileShabadLines" class="mobile-line-list"></div>
+      </section>
+
+      <p id="mobileReviewStatus" class="mobile-review-status">Ready</p>
+    </main>
+    <script src="/mobile-review.js"></script>
+  </body>
+</html>
