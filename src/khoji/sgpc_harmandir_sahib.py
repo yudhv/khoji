@@ -11,7 +11,7 @@ from .youtube_caption_teacher import parse_youtube_video_id, read_url_queue
 
 
 SOURCE_COLLECTION = "sgpc_harmandir_sahib"
-DEFAULT_CHANNEL_URL = "https://www.youtube.com/@SGPCSriAmritsar"
+DEFAULT_CHANNEL_URL = "https://www.youtube.com/@SGPCSriAmritsar/streams"
 DEFAULT_URL_FILE = Path("data/sgpc_harmandir_sahib_urls.txt")
 DEFAULT_SOURCE_MANIFEST = Path("data/phase1/sgpc_harmandir_sahib/source_manifest.jsonl")
 
@@ -145,18 +145,23 @@ def discover_channel_urls(
     for entry in data.get("entries") or []:
         if not isinstance(entry, dict):
             continue
-        webpage_url = str(entry.get("webpage_url") or entry.get("url") or "")
-        video_id = str(entry.get("id") or "")
-        if webpage_url.startswith("http"):
-            urls.append(webpage_url)
-        elif video_id:
-            urls.append(f"https://www.youtube.com/watch?v={video_id}")
-        elif webpage_url:
-            try:
-                urls.append(f"https://www.youtube.com/watch?v={parse_youtube_video_id(webpage_url)}")
-            except ValueError:
-                continue
+        video_url = _flat_entry_video_url(entry)
+        if video_url:
+            urls.append(video_url)
     return list(dict.fromkeys(urls))
+
+
+def _flat_entry_video_url(entry: dict[str, Any]) -> str:
+    video_id = str(entry.get("id") or "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{6,}", video_id):
+        return f"https://www.youtube.com/watch?v={video_id}"
+
+    webpage_url = str(entry.get("webpage_url") or entry.get("url") or "")
+    try:
+        parsed_video_id = parse_youtube_video_id(webpage_url)
+    except ValueError:
+        return ""
+    return f"https://www.youtube.com/watch?v={parsed_video_id}"
 
 
 def candidate_from_video_info(url: str, info: dict[str, Any]) -> SgpcVideoCandidate:

@@ -14,3 +14,5 @@ data/derived/*
 !data/derived/.gitkeep
 data/phase1/*
 !data/phase1/.gitkeep
+web/explorer-cache/
+.tmp/

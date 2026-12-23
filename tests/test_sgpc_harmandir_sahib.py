@@ -3,11 +3,15 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 from khoji.sgpc_harmandir_sahib import (
+    DEFAULT_CHANNEL_URL,
     SOURCE_COLLECTION,
     candidate_from_video_info,
     classify_sgpc_video,
+    discover_channel_urls,
     queued_sgpc_urls,
     read_source_manifest,
     write_source_manifest,
@@ -15,6 +19,28 @@ from khoji.sgpc_harmandir_sahib import (
 
 
 class SgpcHarmandirSahibTests(unittest.TestCase):
+    def test_discovers_only_video_entries_from_streams_tab(self) -> None:
+        payload = """
+        {
+          "entries": [
+            {"id": "HEYF1SBNEb8", "webpage_url": "https://www.youtube.com/watch?v=HEYF1SBNEb8"},
+            {"id": "", "webpage_url": "https://www.youtube.com/@SGPCSriAmritsar/videos"},
+            {"id": "HEYF1SBNEb8", "url": "HEYF1SBNEb8"}
+          ]
+        }
+        """
+        with patch(
+            "khoji.sgpc_harmandir_sahib._run_command",
+            return_value=CompletedProcess([], 0, stdout=payload, stderr=""),
+        ):
+            urls = discover_channel_urls(limit=3)
+
+        self.assertTrue(DEFAULT_CHANNEL_URL.endswith("/streams"))
+        self.assertEqual(
+            urls,
+            ["https://www.youtube.com/watch?v=HEYF1SBNEb8"],
+        )
+
     def test_accepts_sgpc_harmandir_sahib_kirtan_with_punjabi_captions(self) -> None:
         candidate = candidate_from_video_info(
             "https://www.youtube.com/live/GRyVEm0ZChs",

@@ -32,6 +32,18 @@ DEFAULT_MIN_CONFIDENCE = 0.66
 DEFAULT_MIN_CORRECTION_SIMILARITY = 0.72
 DEFAULT_MAX_CANONICAL_SPAN_WORDS = 2
 DEFAULT_AUDIO_FORMAT = "mp3"
+DEFAULT_AUDIO_QUALITY = "0"
+DEFAULT_AUDIO_SOURCE_FORMAT = "bestaudio/best"
+DEFAULT_LOCAL_SHABAD_WINDOW_MS = 180_000
+DEFAULT_LOCAL_SHABAD_MIN_WINDOW_MS = 15_000
+DEFAULT_LOCAL_SHABAD_SPLIT_SECONDARY_RATIO = 0.30
+DEFAULT_LOCAL_SHABAD_MIN_DURATION_MS = 30 * 60 * 1000
+DEFAULT_LOCAL_SHABAD_MIN_TOKEN_COUNT = 240
+DEFAULT_LOCAL_SHABAD_MIN_TOP_VOTE = 1_000
+DEFAULT_LOCAL_SHABAD_MIN_TOP_RATIO = 1.20
+DEFAULT_LOCAL_SHABAD_MIN_TOP_MARGIN = 10_000
+DEFAULT_LOCAL_SHABAD_EQUIVALENT_TOP_RATIO = 1.12
+DEFAULT_LOCAL_SHABAD_CLUSTER_THIRD_RATIO = 1.50
 
 SAFE_PROPOSAL_STATUSES = frozenset(
     {
@@ -148,6 +160,16 @@ class AlignmentProposal:
 
 
 @dataclass(frozen=True)
+class ShabadVoteIndex:
+    exact_word_index: dict[str, frozenset[str]]
+    loose_word_index: dict[str, frozenset[str]]
+    speech_word_index: dict[str, frozenset[str]]
+    exact_pair_index: dict[tuple[str, str], frozenset[str]]
+    loose_pair_index: dict[tuple[str, str], frozenset[str]]
+    speech_pair_index: dict[tuple[str, str], frozenset[str]]
+
+
+@dataclass(frozen=True)
 class YoutubeCaptionTeacherResult:
     url: str
     video_id: str
@@ -253,6 +275,8 @@ def ingest_youtube_caption_teacher(
     yt_dlp_command: str = "yt-dlp",
     caption_languages: Sequence[str] = DEFAULT_CAPTION_LANGUAGES,
     audio_format: str = DEFAULT_AUDIO_FORMAT,
+    audio_quality: str = DEFAULT_AUDIO_QUALITY,
+    audio_source_format: str = DEFAULT_AUDIO_SOURCE_FORMAT,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
     force: bool = False,
     download: bool = True,
@@ -285,6 +309,8 @@ def ingest_youtube_caption_teacher(
             output_dir,
             yt_dlp_command=yt_dlp_command,
             audio_format=audio_format,
+            audio_quality=audio_quality,
+            audio_source_format=audio_source_format,
             force=force,
         )
         _download_captions(
@@ -316,31 +342,46 @@ def ingest_youtube_caption_teacher(
         )
         if dominant_shabad_id:
             dominant_shabad_source = "caption_token_vote"
-    initial_proposals: list[AlignmentProposal] = []
-    if not dominant_shabad_id:
-        initial_proposals = sanitize_caption_tokens(
+
+    sanitizer_mode = "dominant_shabad_context_span"
+    if _should_use_local_shabad_windows(tokens, shabad_vote_counts):
+        proposals = sanitize_caption_tokens_by_local_shabad_windows(
             tokens,
             records,
             min_confidence=min_confidence,
         )
-        shabad_vote_counts = _shabad_vote_counts(initial_proposals)
-        dominant_shabad_id = _dominant_shabad_id(shabad_vote_counts)
-        if dominant_shabad_id:
-            dominant_shabad_source = "corpus_alignment_vote"
-    shabad_records = (
-        [record for record in records if record.shabad_id == dominant_shabad_id]
-        if dominant_shabad_id
-        else records
-    )
-    proposals = (
-        sanitize_caption_tokens(
-            tokens,
-            shabad_records,
-            min_confidence=min_confidence,
+        local_vote_counts = _shabad_vote_counts(proposals)
+        if local_vote_counts:
+            shabad_vote_counts = local_vote_counts
+            dominant_shabad_id = _dominant_shabad_id(local_vote_counts)
+        dominant_shabad_source = "local_shabad_window_vote"
+        sanitizer_mode = "local_shabad_window_context_span"
+    else:
+        initial_proposals: list[AlignmentProposal] = []
+        if not dominant_shabad_id:
+            initial_proposals = sanitize_caption_tokens(
+                tokens,
+                records,
+                min_confidence=min_confidence,
+            )
+            shabad_vote_counts = _shabad_vote_counts(initial_proposals)
+            dominant_shabad_id = _dominant_shabad_id(shabad_vote_counts)
+            if dominant_shabad_id:
+                dominant_shabad_source = "corpus_alignment_vote"
+        shabad_records = (
+            [record for record in records if record.shabad_id == dominant_shabad_id]
+            if dominant_shabad_id
+            else records
         )
-        if dominant_shabad_id
-        else initial_proposals
-    )
+        proposals = (
+            sanitize_caption_tokens(
+                tokens,
+                shabad_records,
+                min_confidence=min_confidence,
+            )
+            if dominant_shabad_id
+            else initial_proposals
+        )
     proposal_path = output_dir / "canonical_alignment_proposals.jsonl"
     write_jsonl((proposal.to_dict() for proposal in proposals), proposal_path)
 
@@ -360,6 +401,7 @@ def ingest_youtube_caption_teacher(
         dominant_shabad_id=dominant_shabad_id,
         dominant_shabad_source=dominant_shabad_source,
         shabad_vote_counts=shabad_vote_counts,
+        sanitizer_mode=sanitizer_mode,
         duplicate_caption_token_count=duplicate_caption_token_count,
         source_context=source_context or {},
     )
@@ -569,6 +611,50 @@ def sanitize_caption_tokens(
     )
 
 
+def sanitize_caption_tokens_by_local_shabad_windows(
+    tokens: Sequence[CaptionToken],
+    records: Iterable[GurmukhiUnitRecord],
+    *,
+    min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    window_ms: int = DEFAULT_LOCAL_SHABAD_WINDOW_MS,
+) -> list[AlignmentProposal]:
+    record_list = list(records)
+    if not record_list:
+        return [_unresolved_token_proposal(token) for token in tokens]
+
+    records_by_shabad: defaultdict[str, list[GurmukhiUnitRecord]] = defaultdict(list)
+    for record in record_list:
+        records_by_shabad[record.shabad_id].append(record)
+
+    vote_index = _caption_shabad_vote_index(record_list)
+    proposals: list[AlignmentProposal] = []
+    for language_tokens in _caption_tokens_by_language(tokens).values():
+        for shabad_id, group_tokens in _local_shabad_token_groups(
+            language_tokens,
+            vote_index,
+            window_ms=window_ms,
+        ):
+            if shabad_id:
+                proposals.extend(
+                    _sanitize_caption_tokens_against_shabad(
+                        group_tokens,
+                        records_by_shabad[shabad_id],
+                        min_confidence=min_confidence,
+                    )
+                )
+            else:
+                proposals.extend(_unresolved_token_proposal(token) for token in group_tokens)
+
+    return sorted(
+        proposals,
+        key=lambda proposal: (
+            proposal.token_start_ms,
+            proposal.caption_language,
+            proposal.token_start_index,
+        ),
+    )
+
+
 def write_jsonl(rows: Iterable[dict[str, Any]], path: str | Path) -> None:
     output_path = Path(path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -587,14 +673,16 @@ def _video_info(url: str, *, yt_dlp_command: str) -> dict[str, Any]:
 
 
 def _existing_video_info(output_dir: Path) -> dict[str, Any]:
-    path = output_dir / "video_info.json"
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
+    for path in (output_dir / "video_info.json", output_dir / "audio.info.json"):
+        if not path.exists():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return {}
 
 
 def _download_audio(
@@ -603,6 +691,8 @@ def _download_audio(
     *,
     yt_dlp_command: str,
     audio_format: str,
+    audio_quality: str,
+    audio_source_format: str,
     force: bool,
 ) -> None:
     if not force and _audio_candidates(output_dir):
@@ -611,12 +701,12 @@ def _download_audio(
         yt_dlp_command,
         "--no-playlist",
         "-f",
-        "bestaudio/best",
+        audio_source_format,
         "--extract-audio",
         "--audio-format",
         audio_format,
         "--audio-quality",
-        "0",
+        audio_quality,
         "--output",
         str(output_dir / "audio.%(ext)s"),
         url,
@@ -1370,6 +1460,14 @@ def _caption_to_span_similarity(caption_word: str, span: CanonicalTokenSpan) -> 
     caption_key = _loose_gurmukhi_key(caption_word)
     canonical_key = _loose_gurmukhi_key(canonical_text)
     loose_score = SequenceMatcher(None, caption_key, canonical_key).ratio() if caption_key else 0.0
+    caption_speech_key = _speech_vote_key(caption_word)
+    canonical_speech_key = _speech_vote_key(canonical_text)
+    speech_score = (
+        0.80
+        if len(caption_speech_key) >= 2
+        and caption_speech_key == canonical_speech_key
+        else 0.0
+    )
     char_score = SequenceMatcher(None, caption_word, canonical_text).ratio()
     caption_akhar = Counter(tokenize_akhar_units(caption_word))
     canonical_akhar = Counter(span.akhar_units)
@@ -1378,7 +1476,11 @@ def _caption_to_span_similarity(caption_word: str, span: CanonicalTokenSpan) -> 
         akhar_score = (2 * overlap) / (sum(caption_akhar.values()) + sum(canonical_akhar.values()))
     else:
         akhar_score = 0.0
-    score = max(loose_score, (0.45 * char_score) + (0.35 * loose_score) + (0.20 * akhar_score))
+    score = max(
+        loose_score,
+        speech_score,
+        (0.45 * char_score) + (0.35 * loose_score) + (0.20 * akhar_score),
+    )
     if _looks_like_merged_negative_arrival(caption_key, span):
         score = max(score, 0.68)
     return min(score, 1.0)
@@ -1405,6 +1507,11 @@ def _loose_gurmukhi_key(text: str) -> str:
         "ਊ": "ਓ",
         "ਯ": "ਇ",
         "ਭ": "ਬ",
+        "ਏ": "ਇ",
+        "ਈ": "ਇ",
+        "ਆ": "ਅ",
+        "ਐ": "ਅ",
+        "ਔ": "ਅ",
     }
     for source, target in replacements.items():
         key = key.replace(source, target)
@@ -1418,7 +1525,7 @@ def _looks_like_merged_negative_arrival(caption_key: str, span: CanonicalTokenSp
     return (
         len(canonical_key) == 2
         and canonical_key[0] == "ਨ"
-        and canonical_key[1].startswith("ਆ")
+        and canonical_key[1].startswith("ਅ")
         and caption_key.startswith("ਨ")
         and caption_key.endswith("ਓ")
     )
@@ -1813,19 +1920,28 @@ def _infer_dominant_shabad_from_caption_tokens(
     tokens: Sequence[CaptionToken],
     records: Sequence[GurmukhiUnitRecord],
 ) -> tuple[str, dict[str, int]]:
-    positions = _canonical_word_positions(records)
-    if not tokens or not positions:
-        return "", {}
+    return _infer_dominant_shabad_from_caption_tokens_with_index(
+        tokens,
+        _caption_shabad_vote_index(records),
+    )
 
+
+def _caption_shabad_vote_index(records: Sequence[GurmukhiUnitRecord]) -> ShabadVoteIndex:
+    positions = _canonical_word_positions(records)
     exact_word_index: dict[str, set[str]] = defaultdict(set)
     loose_word_index: dict[str, set[str]] = defaultdict(set)
+    speech_word_index: dict[str, set[str]] = defaultdict(set)
     exact_pair_index: dict[tuple[str, str], set[str]] = defaultdict(set)
     loose_pair_index: dict[tuple[str, str], set[str]] = defaultdict(set)
+    speech_pair_index: dict[tuple[str, str], set[str]] = defaultdict(set)
     for position in positions:
         exact_word_index[position.word].add(position.shabad_id)
         loose_key = _loose_gurmukhi_key(position.word)
         if loose_key:
             loose_word_index[loose_key].add(position.shabad_id)
+        speech_key = _speech_vote_key(position.word)
+        if speech_key:
+            speech_word_index[speech_key].add(position.shabad_id)
     for position, next_position in zip(positions, positions[1:]):
         if position.shabad_id != next_position.shabad_id:
             continue
@@ -1836,6 +1952,29 @@ def _infer_dominant_shabad_from_caption_tokens(
         )
         if all(loose_pair):
             loose_pair_index[loose_pair].add(position.shabad_id)
+        speech_pair = (
+            _speech_vote_key(position.word),
+            _speech_vote_key(next_position.word),
+        )
+        if all(speech_pair):
+            speech_pair_index[speech_pair].add(position.shabad_id)
+
+    return ShabadVoteIndex(
+        exact_word_index={word: frozenset(ids) for word, ids in exact_word_index.items()},
+        loose_word_index={word: frozenset(ids) for word, ids in loose_word_index.items()},
+        speech_word_index={word: frozenset(ids) for word, ids in speech_word_index.items()},
+        exact_pair_index={pair: frozenset(ids) for pair, ids in exact_pair_index.items()},
+        loose_pair_index={pair: frozenset(ids) for pair, ids in loose_pair_index.items()},
+        speech_pair_index={pair: frozenset(ids) for pair, ids in speech_pair_index.items()},
+    )
+
+
+def _infer_dominant_shabad_from_caption_tokens_with_index(
+    tokens: Sequence[CaptionToken],
+    vote_index: ShabadVoteIndex,
+) -> tuple[str, dict[str, int]]:
+    if not tokens or not vote_index.exact_word_index:
+        return "", {}
 
     scores: defaultdict[str, float] = defaultdict(float)
     for language_tokens in _caption_tokens_by_language(tokens).values():
@@ -1847,24 +1986,43 @@ def _infer_dominant_shabad_from_caption_tokens(
                 previous_word = ""
                 previous_key = ""
                 continue
-            exact_matches = exact_word_index.get(word, set())
+            exact_matches = vote_index.exact_word_index.get(word, frozenset())
             if exact_matches:
                 _add_shabad_vote_scores(scores, exact_matches, 1.0)
             else:
                 loose_key = _loose_gurmukhi_key(word)
-                _add_shabad_vote_scores(scores, loose_word_index.get(loose_key, set()), 0.58)
+                loose_matches = vote_index.loose_word_index.get(loose_key, frozenset())
+                if loose_matches:
+                    _add_shabad_vote_scores(scores, loose_matches, 0.58)
+                else:
+                    _add_shabad_vote_scores(
+                        scores,
+                        vote_index.speech_word_index.get(_speech_vote_key(word), frozenset()),
+                        0.34,
+                    )
 
             loose_key = _loose_gurmukhi_key(word)
             if previous_word:
-                exact_pair = exact_pair_index.get((previous_word, word), set())
+                exact_pair = vote_index.exact_pair_index.get((previous_word, word), frozenset())
                 if exact_pair:
                     _add_shabad_vote_scores(scores, exact_pair, 4.0)
                 elif previous_key and loose_key:
-                    _add_shabad_vote_scores(
-                        scores,
-                        loose_pair_index.get((previous_key, loose_key), set()),
-                        2.2,
+                    loose_pair_matches = vote_index.loose_pair_index.get(
+                        (previous_key, loose_key),
+                        frozenset(),
                     )
+                    if loose_pair_matches:
+                        _add_shabad_vote_scores(scores, loose_pair_matches, 2.2)
+                    else:
+                        speech_pair = (
+                            _speech_vote_key(previous_word),
+                            _speech_vote_key(word),
+                        )
+                        _add_shabad_vote_scores(
+                            scores,
+                            vote_index.speech_pair_index.get(speech_pair, frozenset()),
+                            1.45,
+                        )
             previous_word = word
             previous_key = loose_key
 
@@ -1878,9 +2036,20 @@ def _infer_dominant_shabad_from_caption_tokens(
     return ranked[0][0], vote_counts
 
 
+def _speech_vote_key(text: str) -> str:
+    key = _loose_gurmukhi_key(text)
+    for mark in ("ਾ", "ਿ", "ੀ"):
+        key = key.replace(mark, "")
+    if len(key) > 2 and key.endswith("ਹ"):
+        key = key[:-1]
+    if len(key) > 2:
+        key = key[0] + key[1:].replace("ਇ", "")
+    return key
+
+
 def _add_shabad_vote_scores(
     scores: defaultdict[str, float],
-    shabad_ids: set[str],
+    shabad_ids: frozenset[str],
     base_weight: float,
 ) -> None:
     if not shabad_ids:
@@ -1890,6 +2059,181 @@ def _add_shabad_vote_scores(
         return
     for shabad_id in shabad_ids:
         scores[shabad_id] += weight
+
+
+def _should_use_local_shabad_windows(
+    tokens: Sequence[CaptionToken],
+    shabad_vote_counts: dict[str, int],
+) -> bool:
+    if len(tokens) < DEFAULT_LOCAL_SHABAD_MIN_TOKEN_COUNT:
+        return False
+    if _caption_token_time_span_ms(tokens) < DEFAULT_LOCAL_SHABAD_MIN_DURATION_MS:
+        return False
+    if not shabad_vote_counts:
+        return True
+
+    ranked = sorted(shabad_vote_counts.items(), key=lambda item: (-item[1], item[0]))
+    if len(ranked) < 2:
+        return False
+    top = ranked[0][1]
+    second = ranked[1][1]
+    if top <= 0:
+        return False
+    top_share = top / max(1, sum(count for _shabad_id, count in ranked))
+    return (second / top) >= 0.30 or top_share <= 0.70
+
+
+def _caption_token_time_span_ms(tokens: Sequence[CaptionToken]) -> int:
+    if not tokens:
+        return 0
+    starts = [token.start_ms for token in tokens]
+    ends = [token.end_ms for token in tokens]
+    return max(ends) - min(starts)
+
+
+def _local_shabad_token_groups(
+    tokens: Sequence[CaptionToken],
+    vote_index: ShabadVoteIndex,
+    *,
+    window_ms: int,
+) -> tuple[tuple[str, tuple[CaptionToken, ...]], ...]:
+    windows = _caption_token_time_windows(tokens, window_ms=window_ms)
+    inferred_windows = [
+        inferred
+        for window_tokens in windows
+        for inferred in _infer_local_shabad_windows(
+            window_tokens,
+            vote_index,
+            window_ms=window_ms,
+        )
+    ]
+    groups: list[tuple[str, tuple[CaptionToken, ...]]] = []
+    current_shabad_id: str | None = None
+    current_tokens: list[CaptionToken] = []
+    for shabad_id, window_tokens in inferred_windows:
+        if current_shabad_id is None:
+            current_shabad_id = shabad_id
+            current_tokens = list(window_tokens)
+            continue
+        if shabad_id == current_shabad_id:
+            current_tokens.extend(window_tokens)
+            continue
+        groups.append((current_shabad_id, tuple(current_tokens)))
+        current_shabad_id = shabad_id
+        current_tokens = list(window_tokens)
+    if current_shabad_id is not None:
+        groups.append((current_shabad_id, tuple(current_tokens)))
+    return tuple(groups)
+
+
+def _infer_local_shabad_windows(
+    tokens: Sequence[CaptionToken],
+    vote_index: ShabadVoteIndex,
+    *,
+    window_ms: int,
+    fallback_shabad_id: str = "",
+) -> tuple[tuple[str, tuple[CaptionToken, ...]], ...]:
+    window_tokens = tuple(tokens)
+    shabad_id, vote_counts = _infer_dominant_shabad_from_caption_tokens_with_index(
+        window_tokens,
+        vote_index,
+    )
+    decisive = _dominant_vote_is_decisive(vote_counts)
+    should_split = (
+        window_ms > DEFAULT_LOCAL_SHABAD_MIN_WINDOW_MS
+        and (not decisive or _dominant_vote_is_mixed(vote_counts))
+    )
+    if should_split:
+        next_window_ms = max(
+            DEFAULT_LOCAL_SHABAD_MIN_WINDOW_MS,
+            window_ms // 3 if window_ms > 60_000 else window_ms // 2,
+        )
+        subwindows = _caption_token_time_windows(
+            window_tokens,
+            window_ms=next_window_ms,
+        )
+        if len(subwindows) > 1:
+            return tuple(
+                inferred
+                for subwindow_tokens in subwindows
+                for inferred in _infer_local_shabad_windows(
+                    subwindow_tokens,
+                    vote_index,
+                    window_ms=next_window_ms,
+                    fallback_shabad_id=(
+                        shabad_id if decisive else fallback_shabad_id
+                    ),
+                )
+            )
+    return ((shabad_id if decisive else fallback_shabad_id, window_tokens),)
+
+
+def _caption_token_time_windows(
+    tokens: Sequence[CaptionToken],
+    *,
+    window_ms: int,
+) -> tuple[tuple[CaptionToken, ...], ...]:
+    if not tokens:
+        return ()
+    sorted_tokens = sorted(tokens, key=lambda token: (token.start_ms, token.token_index))
+    effective_window_ms = max(1, window_ms)
+    windows: list[tuple[CaptionToken, ...]] = []
+    current_bucket = sorted_tokens[0].start_ms // effective_window_ms
+    current_tokens: list[CaptionToken] = []
+    for token in sorted_tokens:
+        bucket = token.start_ms // effective_window_ms
+        if bucket != current_bucket and current_tokens:
+            windows.append(tuple(current_tokens))
+            current_tokens = []
+            current_bucket = bucket
+        current_tokens.append(token)
+    if current_tokens:
+        windows.append(tuple(current_tokens))
+    return tuple(windows)
+
+
+def _dominant_vote_is_decisive(shabad_vote_counts: dict[str, int]) -> bool:
+    ranked = sorted(shabad_vote_counts.items(), key=lambda item: (-item[1], item[0]))
+    if not ranked:
+        return False
+    top = ranked[0][1]
+    if top < DEFAULT_LOCAL_SHABAD_MIN_TOP_VOTE:
+        return False
+    if len(ranked) < 2:
+        return True
+    second = ranked[1][1]
+    if second <= 0:
+        return True
+    if (
+        (top / second) >= DEFAULT_LOCAL_SHABAD_MIN_TOP_RATIO
+        or top - second >= DEFAULT_LOCAL_SHABAD_MIN_TOP_MARGIN
+    ):
+        return True
+
+    # SGGS contains duplicate canonical presentations of some bani. They receive
+    # nearly identical votes, so judge the leading cluster against the next
+    # genuinely different candidate instead of treating the duplicate as doubt.
+    if len(ranked) < 3:
+        return (top / second) <= DEFAULT_LOCAL_SHABAD_EQUIVALENT_TOP_RATIO
+    third = ranked[2][1]
+    return (
+        (top / second) <= DEFAULT_LOCAL_SHABAD_EQUIVALENT_TOP_RATIO
+        and third > 0
+        and (
+            (second / third) >= DEFAULT_LOCAL_SHABAD_CLUSTER_THIRD_RATIO
+            or second - third >= DEFAULT_LOCAL_SHABAD_MIN_TOP_MARGIN
+        )
+    )
+
+
+def _dominant_vote_is_mixed(shabad_vote_counts: dict[str, int]) -> bool:
+    ranked = sorted(shabad_vote_counts.items(), key=lambda item: (-item[1], item[0]))
+    if len(ranked) < 2 or ranked[0][1] <= 0:
+        return False
+    return (
+        ranked[1][1] / ranked[0][1]
+        >= DEFAULT_LOCAL_SHABAD_SPLIT_SECONDARY_RATIO
+    )
 
 
 def _shabad_vote_counts(proposals: Sequence[AlignmentProposal]) -> dict[str, int]:
@@ -1923,6 +2267,7 @@ def _summary_payload(
     dominant_shabad_id: str,
     dominant_shabad_source: str,
     shabad_vote_counts: dict[str, int],
+    sanitizer_mode: str = "dominant_shabad_context_span",
     duplicate_caption_token_count: int = 0,
     source_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1960,7 +2305,7 @@ def _summary_payload(
         "reviewable_proposal_count": len(reviewable),
         "unresolved_proposal_count": len(unresolved),
         "min_confidence": min_confidence,
-        "sanitizer_mode": "dominant_shabad_context_span",
+        "sanitizer_mode": sanitizer_mode,
         "dominant_shabad_id": dominant_shabad_id,
         "dominant_shabad_source": dominant_shabad_source,
         "shabad_vote_counts": shabad_vote_counts,

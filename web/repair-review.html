@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Khoji Repair Audit</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/repair-review.css" />
+</head>
+<body class="repair-body">
+<main class="repair-shell">
+  <header class="repair-header"><h1>Repair audit</h1><a id="explorerLink" href="/repair-explorer-prototype.html">Dataset views</a><a href="/labeler">Labeler</a></header>
+  <div class="repair-filters">
+    <label>Run<select id="runSelect"></select></label>
+    <label>Queue<select id="queueSelect"><option value="proposals">Proposed lines</option><option value="all">All windows</option><option value="excluded">Excluded windows</option></select></label>
+  </div>
+  <p id="summary" role="status">Loading...</p>
+  <section class="repair-transport" aria-label="Audio window">
+    <div class="repair-navigation">
+      <button id="previous" type="button" aria-label="Previous window" title="Previous window">&#8592;</button>
+      <select id="windowSelect" aria-label="Audio window"></select>
+      <button id="next" type="button" aria-label="Next window" title="Next window">&#8594;</button>
+    </div>
+    <audio id="audio" controls preload="metadata"></audio>
+    <p id="windowMeta"></p>
+    <button id="reveal" type="button">Show proposals</button>
+  </section>
+  <section id="evidence" hidden>
+    <details class="repair-evidence-details"><summary>Compare source transcripts</summary><div class="repair-evidence">
+      <div><h2>Cached Gemini transcript</h2><p id="teacher" lang="pa"></p></div>
+      <div><h2>YouTube captions</h2><p id="caption" lang="pa"></p></div>
+      <div><h2>Previous sanitizer</h2><p id="before" lang="pa"></p></div>
+    </div></details>
+    <div class="repair-workspace">
+      <section aria-label="Proposed intervals"><h2>Intervals</h2><div id="segments"></div><p id="reasons"></p></section>
+      <section aria-label="Full shabad"><h2 id="shabadTitle">Shabad</h2><div id="shabad"></div></section>
+    </div>
+    <section class="repair-audit" aria-label="Save audit">
+      <p id="selection"></p>
+      <p id="selectedLine" lang="pa"></p>
+      <div class="repair-actions" aria-label="Interval playback">
+        <button id="previousInterval" type="button" title="Previous interval" aria-label="Previous interval">&#8592;</button>
+        <button id="replayInterval" type="button" title="Replay interval" aria-label="Replay interval">&#8634;</button>
+        <button id="nextInterval" type="button" title="Next interval" aria-label="Next interval">&#8594;</button>
+      </div>
+      <label class="repair-listened"><input id="listened" type="checkbox" /> I listened to this interval</label>
+      <label>Timing<select id="timing"><option value="not_checked">Not checked</option><option value="correct">Correct</option><option value="too_early">Too early</option><option value="too_late">Too late</option><option value="crosses_line">Crosses a line change</option><option value="uncertain">Uncertain</option></select></label>
+      <label>Audio kind<select id="audioKind"><option value="not_checked">Not checked</option><option value="kirtan">Kirtan</option><option value="recitation">Recitation / paath</option><option value="speech">Speech / katha</option><option value="instrumental">Instrumental</option><option value="uncertain">Uncertain</option></select></label>
+      <label>Note<textarea id="note" rows="2" maxlength="2000"></textarea></label>
+      <div class="repair-actions"><button id="accept" type="button">Line correct</button><button id="reject" type="button">Line wrong</button><button id="uncertain" type="button">Uncertain</button></div>
+      <p id="saveStatus" role="status"></p>
+    </section>
+  </section>
+</main>
+<script src="/repair-review.js"></script>
+</body>
+</html>

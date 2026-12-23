@@ -1,0 +1,5 @@
+# Blind-audio sanitizer calibration cohort.
+# These dates are excluded from the 50-hour production cohort.
+
+https://www.youtube.com/watch?v=4lXmx8P5r-Y
+https://www.youtube.com/watch?v=Kcra2kycsEg

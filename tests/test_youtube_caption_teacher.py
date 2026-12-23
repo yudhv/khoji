@@ -8,6 +8,7 @@ from pathlib import Path
 from khoji.gurmukhi_units import compile_gurmukhi_unit_records
 from khoji.models import Line, Shabad
 from khoji.youtube_caption_teacher import (
+    _dominant_vote_is_decisive,
     _dominant_shabad_from_existing_summary,
     _infer_dominant_shabad_from_caption_tokens,
     dedupe_caption_tokens,
@@ -17,10 +18,23 @@ from khoji.youtube_caption_teacher import (
     read_url_queue,
     sanitize_caption_text,
     sanitize_caption_tokens,
+    sanitize_caption_tokens_by_local_shabad_windows,
 )
 
 
 class YoutubeCaptionTeacherTests(unittest.TestCase):
+    def test_dominant_vote_accepts_duplicate_canonical_leaders(self) -> None:
+        self.assertTrue(
+            _dominant_vote_is_decisive(
+                {"SGGS:919": 11_713, "SGGS:A47": 11_713, "SGGS:GZC": 4_204}
+            )
+        )
+        self.assertFalse(
+            _dominant_vote_is_decisive(
+                {"SGGS:S1": 11_713, "SGGS:S2": 11_200, "SGGS:S3": 10_900}
+            )
+        )
+
     def test_reads_queue_and_parses_video_ids(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             queue = Path(directory) / "urls.txt"
@@ -206,6 +220,119 @@ class YoutubeCaptionTeacherTests(unittest.TestCase):
 
         self.assertEqual(shabad_id, "SGGS:S1")
         self.assertGreater(counts["SGGS:S1"], counts["SGGS:S2"])
+
+    def test_dominant_vote_handles_sung_and_canonical_gurbani_endings(self) -> None:
+        records = compile_gurmukhi_unit_records(_speech_variant_vote_fixture_shabads())
+        words = "ਮੂਰਤ ਪੰਚ ਪ੍ਰਮਾਣ ਪੁਰਖ ਗੁਰ ਅਰਜਨ ਪਿਖੋ ਨੈਣ ਗੁਰ ਅਰਜਨ ਪਿਖੋ ਨੈਣ".split()
+        tokens = [
+            _token(f"vid:pa:{index:06d}", "vid", index, word, index * 100, index * 100 + 90)
+            for index, word in enumerate(words)
+        ]
+
+        shabad_id, counts = _infer_dominant_shabad_from_caption_tokens(tokens, records)
+
+        self.assertEqual(shabad_id, "SGGS:TARGET")
+        self.assertGreater(counts["SGGS:TARGET"], counts["VAARANBHAIGU:DISTRACTOR"])
+
+    def test_selected_shabad_aligns_sung_and_canonical_gurbani_endings(self) -> None:
+        records = compile_gurmukhi_unit_records([_speech_variant_vote_fixture_shabads()[0]])
+        words = "ਮੂਰਤ ਪੰਚ ਪ੍ਰਮਾਣ ਪੁਰਖ ਗੁਰ ਅਰਜਨ ਪਿਖੋ ਨੈਣ".split()
+        tokens = [
+            _token(f"vid:pa:{index:06d}", "vid", index, word, index * 100, index * 100 + 90)
+            for index, word in enumerate(words)
+        ]
+
+        proposals = sanitize_caption_tokens(tokens, records)
+
+        self.assertEqual(
+            [proposal.canonical_words for proposal in proposals],
+            [("ਮੂਰਤਿ",), ("ਪੰਚ",), ("ਪ੍ਰਮਾਣ",), ("ਪੁਰਖੁ",), ("ਗੁਰੁ",), ("ਅਰਜੁਨੁ",), ("ਪਿਖਹੁ",), ("ਨਯਣ",)],
+        )
+
+    def test_local_window_sanitizer_switches_shabads_in_long_recording(self) -> None:
+        records = compile_gurmukhi_unit_records(_ambiguous_phrase_fixture_shabads())
+        tokens = [
+            _token("vid:pa:000000", "vid", 0, "ਕਾਹੇ", 1000, 1100),
+            _token("vid:pa:000001", "vid", 1, "ਰੇ", 1100, 1200),
+            _token("vid:pa:000002", "vid", 2, "ਬਨ", 1200, 1300),
+            _token("vid:pa:000003", "vid", 3, "ਖੋਜਨ", 1300, 1400),
+            _token("vid:pa:000004", "vid", 4, "ਜਾਈ", 1400, 1500),
+            _token("vid:pa:000005", "vid", 5, "ਕਾਹੇ", 1_900_000, 1_900_100),
+            _token("vid:pa:000006", "vid", 6, "ਮਨ", 1_900_100, 1_900_200),
+            _token("vid:pa:000007", "vid", 7, "ਰੇ", 1_900_200, 1_900_300),
+            _token("vid:pa:000008", "vid", 8, "ਹਰਿ", 1_900_300, 1_900_400),
+            _token("vid:pa:000009", "vid", 9, "ਬਨ", 1_900_400, 1_900_500),
+            _token("vid:pa:000010", "vid", 10, "ਧਿਆਈ", 1_900_500, 1_900_600),
+        ]
+
+        proposals = sanitize_caption_tokens_by_local_shabad_windows(
+            tokens,
+            records,
+            window_ms=60_000,
+        )
+
+        self.assertEqual({proposal.candidate_shabad_id for proposal in proposals[:5]}, {"SGGS:S1"})
+        self.assertEqual({proposal.candidate_shabad_id for proposal in proposals[5:]}, {"SGGS:S2"})
+
+    def test_local_window_sanitizer_splits_mixed_shabads_inside_large_window(self) -> None:
+        records = compile_gurmukhi_unit_records(_ambiguous_phrase_fixture_shabads())
+        tokens = [
+            _token("vid:pa:000000", "vid", 0, "ਕਾਹੇ", 1000, 1100),
+            _token("vid:pa:000001", "vid", 1, "ਰੇ", 1100, 1200),
+            _token("vid:pa:000002", "vid", 2, "ਬਨ", 1200, 1300),
+            _token("vid:pa:000003", "vid", 3, "ਖੋਜਨ", 1300, 1400),
+            _token("vid:pa:000004", "vid", 4, "ਜਾਈ", 1400, 1500),
+            _token("vid:pa:000005", "vid", 5, "ਕਾਹੇ", 90_000, 90_100),
+            _token("vid:pa:000006", "vid", 6, "ਮਨ", 90_100, 90_200),
+            _token("vid:pa:000007", "vid", 7, "ਰੇ", 90_200, 90_300),
+            _token("vid:pa:000008", "vid", 8, "ਹਰਿ", 90_300, 90_400),
+            _token("vid:pa:000009", "vid", 9, "ਬਨ", 90_400, 90_500),
+            _token("vid:pa:000010", "vid", 10, "ਧਿਆਈ", 90_500, 90_600),
+        ]
+
+        proposals = sanitize_caption_tokens_by_local_shabad_windows(
+            tokens,
+            records,
+            window_ms=180_000,
+        )
+
+        self.assertEqual({proposal.candidate_shabad_id for proposal in proposals[:5]}, {"SGGS:S1"})
+        self.assertEqual({proposal.candidate_shabad_id for proposal in proposals[5:]}, {"SGGS:S2"})
+
+    def test_local_window_sanitizer_splits_transition_inside_thirty_seconds(self) -> None:
+        records = compile_gurmukhi_unit_records(_ambiguous_phrase_fixture_shabads())
+        first_words = "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ".split()
+        second_words = "ਕਾਹੇ ਮਨ ਰੇ ਹਰਿ ਬਨ ਧਿਆਈ".split()
+        tokens = [
+            _token(f"vid:pa:{index:06d}", "vid", index, word, 1000 + index * 100, 1090 + index * 100)
+            for index, word in enumerate(first_words)
+        ]
+        tokens.extend(
+            _token(
+                f"vid:pa:{index + len(first_words):06d}",
+                "vid",
+                index + len(first_words),
+                word,
+                20_000 + index * 100,
+                20_090 + index * 100,
+            )
+            for index, word in enumerate(second_words)
+        )
+
+        proposals = sanitize_caption_tokens_by_local_shabad_windows(
+            tokens,
+            records,
+            window_ms=30_000,
+        )
+
+        self.assertEqual(
+            {proposal.candidate_shabad_id for proposal in proposals[: len(first_words)]},
+            {"SGGS:S1"},
+        )
+        self.assertEqual(
+            {proposal.candidate_shabad_id for proposal in proposals[len(first_words) :]},
+            {"SGGS:S2"},
+        )
 
     def test_points_noisy_repeated_caption_tokens_inside_one_shabad(self) -> None:
         records = compile_gurmukhi_unit_records([_repeated_fixture_shabad()])
@@ -462,6 +589,35 @@ def _repeated_fixture_shabad() -> Shabad:
             ),
         ),
     )
+
+
+def _speech_variant_vote_fixture_shabads() -> list[Shabad]:
+    return [
+        Shabad(
+            shabad_id="SGGS:TARGET",
+            title="Canonical Target",
+            lines=(
+                Line(
+                    shabad_id="SGGS:TARGET",
+                    line_id="SGGS:TARGET-L1",
+                    order=1,
+                    gurmukhi="ਮੂਰਤਿ ਪੰਚ ਪ੍ਰਮਾਣ ਪੁਰਖੁ ਗੁਰੁ ਅਰਜੁਨੁ ਪਿਖਹੁ ਨਯਣ ॥",
+                ),
+            ),
+        ),
+        Shabad(
+            shabad_id="VAARANBHAIGU:DISTRACTOR",
+            title="Generic Distractor",
+            lines=(
+                Line(
+                    shabad_id="VAARANBHAIGU:DISTRACTOR",
+                    line_id="VAARANBHAIGU:DISTRACTOR-L1",
+                    order=1,
+                    gurmukhi="ਗੁਰ ਅਰਜਨ ਕਰਿ ਸੇਉ ਢੋਇਆ ॥",
+                ),
+            ),
+        ),
+    ]
 
 
 def _banayo_lookalike_fixture_shabad() -> Shabad:

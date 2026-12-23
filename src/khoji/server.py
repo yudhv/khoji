@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import subprocess
 from collections import Counter
@@ -12,7 +13,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from .asr import AudioTranscriber, extract_audio_window
 from .canonical_graph import CanonicalGraphError, CanonicalGurmukhiIndex
@@ -25,12 +26,23 @@ from .line_labels import (
     reset_label_rows,
     write_line_label_rows,
 )
+from .label_repair_review import (
+    DEFAULT_REPAIR_ROOT,
+    audio_path as repair_audio_path,
+    review_state as repair_review_state,
+    save_review as save_repair_review,
+)
+from .label_corrections import (
+    CorrectionConflict, canonical_shabad, correction_examples,
+    correction_state, save_correction,
+)
 from .phase1 import DEFAULT_TRANSLATION_LANGUAGE, Phase1Identifier
 from .phase2 import SequenceSmoother
 from .recordings import RecordingLabel, load_recording_manifest, register_recording
 from .sgpc_harmandir_sahib import SOURCE_COLLECTION as SGPC_SOURCE_COLLECTION
 from .youtube_caption_teacher import (
     SOURCE_TYPE as YOUTUBE_CAPTION_TEACHER_SOURCE,
+    _loose_gurmukhi_key,
     normalize_caption_word,
     proposal_is_reviewable,
     sanitize_caption_text,
@@ -41,7 +53,48 @@ from .youtube_caption_teacher import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATIC_DIR = REPO_ROOT / "web"
 DEFAULT_RECORDING_MANIFEST = REPO_ROOT / "data/phase1/recordings/manifest.jsonl"
+DEFAULT_CALIBRATION_ROOT = REPO_ROOT / "data/phase1/sanitizer_refinement"
 _PHRASE_PROPOSAL_CACHE: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+
+CALIBRATION_REVIEW_QUEUES = (
+    {
+        "id": "human_review",
+        "label": "All human review",
+        "classifications": (
+            "candidate_conflict",
+            "sanitizer_underperforms_raw",
+            "sanitizer_abstains",
+            "partial_agreement",
+            "low_agreement",
+        ),
+    },
+    {
+        "id": "errors",
+        "label": "High-confidence errors",
+        "classifications": ("candidate_conflict", "sanitizer_underperforms_raw"),
+    },
+    {
+        "id": "abstentions",
+        "label": "Sanitizer abstentions",
+        "classifications": ("sanitizer_abstains",),
+    },
+    {
+        "id": "uncertain",
+        "label": "Partial or low agreement",
+        "classifications": ("partial_agreement", "low_agreement"),
+    },
+    {
+        "id": "model_retry",
+        "label": "Model retry or exclusion",
+        "classifications": ("model_failure", "model_text_too_short", "no_intelligible_voice"),
+    },
+    {
+        "id": "confirmed",
+        "label": "Confirmed agreement",
+        "classifications": ("sanitizer_agrees",),
+    },
+    {"id": "all", "label": "All eligible windows", "classifications": ()},
+)
 
 
 class KhojiServerError(ValueError):
@@ -57,6 +110,7 @@ def run_server(
     static_dir: str | Path = DEFAULT_STATIC_DIR,
     audio_transcriber: AudioTranscriber | None = None,
     recording_manifest_path: str | Path = DEFAULT_RECORDING_MANIFEST,
+    calibration_root: str | Path = DEFAULT_CALIBRATION_ROOT,
 ) -> None:
     server = create_server(
         corpus_path=corpus_path,
@@ -66,6 +120,7 @@ def run_server(
         static_dir=static_dir,
         audio_transcriber=audio_transcriber,
         recording_manifest_path=recording_manifest_path,
+        calibration_root=calibration_root,
     )
     print(f"Khoji server listening on http://{host}:{port}")
     server.serve_forever()
@@ -80,6 +135,7 @@ def create_server(
     static_dir: str | Path = DEFAULT_STATIC_DIR,
     audio_transcriber: AudioTranscriber | None = None,
     recording_manifest_path: str | Path = DEFAULT_RECORDING_MANIFEST,
+    calibration_root: str | Path = DEFAULT_CALIBRATION_ROOT,
 ) -> ThreadingHTTPServer:
     identifier = Phase1Identifier(
         corpus_path,
@@ -94,6 +150,7 @@ def create_server(
         canonical_index,
         Path(static_dir),
         Path(recording_manifest_path),
+        Path(calibration_root),
     )
     return ThreadingHTTPServer((host, port), handler)
 
@@ -103,14 +160,40 @@ def _make_handler(
     canonical_index: CanonicalGurmukhiIndex,
     static_dir: Path,
     recording_manifest_path: Path,
+    calibration_root: Path,
 ):
     live_sessions: dict[str, SequenceSmoother] = {}
+    corpus_sha256 = hashlib.sha256(identifier.corpus_path.read_bytes()).hexdigest()
 
     class KhojiRequestHandler(BaseHTTPRequestHandler):
         server_version = "KhojiHTTP/0.1"
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
+            if parsed.path == "/api/canonical-shabad":
+                try:
+                    sid = (parse_qs(parsed.query).get("shabad_id") or [""])[0]
+                    self._send_json({"ok": True, "shabad_id": sid,
+                                     "lines": canonical_shabad(canonical_index, sid)})
+                except (ValueError, KeyError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if parsed.path in {"/api/repair-review-state", "/api/repair-audio", "/api/repair-correction-examples"}:
+                query = parse_qs(parsed.query)
+                run_id = (query.get("run_id") or [""])[0]
+                try:
+                    if parsed.path == "/api/repair-review-state":
+                        result = repair_review_state(DEFAULT_REPAIR_ROOT, run_id)
+                        result.update(correction_state(DEFAULT_REPAIR_ROOT, result["run_id"], canonical_index))
+                        self._send_json(result)
+                    elif parsed.path == "/api/repair-correction-examples":
+                        self._send_json(correction_examples(DEFAULT_REPAIR_ROOT, run_id, canonical_index))
+                    else:
+                        path = repair_audio_path(DEFAULT_REPAIR_ROOT, run_id, (query.get("window_id") or [""])[0])
+                        self._send_binary_file(path)
+                except (ValueError, KeyError, OSError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
             if parsed.path == "/api/health":
                 self._send_json(
                     {"ok": True, "clips": len(identifier.clips), "live_sessions": len(live_sessions)}
@@ -170,6 +253,50 @@ def _make_handler(
                     )
                 )
                 return
+            if parsed.path == "/api/calibration-review-state":
+                query = parse_qs(parsed.query)
+                try:
+                    self._send_json(
+                        _calibration_review_state(
+                            calibration_root,
+                            run_id=(query.get("run_id") or [""])[0],
+                            queue=(query.get("queue") or ["human_review"])[0],
+                            classification=(query.get("classification") or [""])[0],
+                            video_id=(query.get("video_id") or [""])[0],
+                            offset=_parse_nonnegative_int(
+                                (query.get("offset") or ["0"])[0],
+                                default=0,
+                            ),
+                            limit=_parse_bounded_int(
+                                (query.get("limit") or ["1000"])[0],
+                                default=1000,
+                                minimum=1,
+                                maximum=1000,
+                            ),
+                        )
+                    )
+                except (KhojiServerError, json.JSONDecodeError, ValueError) as exc:
+                    self._send_json(
+                        {"ok": False, "error": str(exc)},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                return
+            if parsed.path == "/api/calibration-window-audio":
+                query = parse_qs(parsed.query)
+                try:
+                    audio_path = _calibration_window_audio_path(
+                        calibration_root,
+                        run_id=(query.get("run_id") or [""])[0],
+                        window_id=(query.get("window_id") or [""])[0],
+                    )
+                except (KhojiServerError, json.JSONDecodeError, ValueError) as exc:
+                    self._send_json(
+                        {"ok": False, "error": str(exc)},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                self._send_binary_file(audio_path)
+                return
             if parsed.path == "/api/search-lines":
                 query = parse_qs(parsed.query)
                 search_query = (query.get("q") or [""])[0]
@@ -221,8 +348,14 @@ def _make_handler(
             if parsed.path == "/labeler":
                 self._send_static_file(static_dir / "labeler.html")
                 return
+            if parsed.path == "/repair-review":
+                self._send_static_file(static_dir / "repair-review.html")
+                return
             if parsed.path == "/mobile-review":
                 self._send_static_file(static_dir / "mobile-review.html")
+                return
+            if parsed.path == "/calibration-review":
+                self._send_static_file(static_dir / "calibration-review.html")
                 return
             static_path = (static_dir / parsed.path.lstrip("/")).resolve()
             if not _is_relative_to(static_path, static_dir.resolve()):
@@ -232,6 +365,25 @@ def _make_handler(
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
+            if parsed.path in {"/api/repair-review", "/api/repair-correction"}:
+                try:
+                    if not 0 < int(self.headers.get("Content-Length", "0")) <= 16384:
+                        raise ValueError("Invalid audit request size")
+                    if self.headers.get_content_type() != "application/json":
+                        raise ValueError("Expected application/json audit request")
+                    origin = self.headers.get("Origin")
+                    if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                        raise ValueError("Cross-origin audit writes are not allowed")
+                    payload = self._read_json()
+                    if parsed.path == "/api/repair-correction":
+                        self._send_json(save_correction(DEFAULT_REPAIR_ROOT, payload, canonical_index, corpus_sha256))
+                    else:
+                        self._send_json(save_repair_review(DEFAULT_REPAIR_ROOT, payload))
+                except CorrectionConflict as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.CONFLICT)
+                except (ValueError, KeyError, OSError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
             try:
                 if parsed.path == "/api/identify-audio":
                     body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -463,6 +615,240 @@ def _make_handler(
             print(f"{self.address_string()} - {format % args}")
 
     return KhojiRequestHandler
+
+
+def _calibration_review_state(
+    calibration_root: Path,
+    *,
+    run_id: str = "",
+    queue: str = "human_review",
+    classification: str = "",
+    video_id: str = "",
+    offset: int = 0,
+    limit: int = 1000,
+) -> dict[str, Any]:
+    run_dirs = _calibration_run_dirs(calibration_root)
+    runs = [_calibration_run_payload(run_dir) for run_dir in run_dirs]
+    if not run_dirs:
+        return {
+            "ok": True,
+            "available": False,
+            "runs": [],
+            "run": None,
+            "queues": [],
+            "classifications": [],
+            "videos": [],
+            "windows": [],
+            "page": {
+                "offset": 0,
+                "limit": limit,
+                "returned": 0,
+                "total": 0,
+                "eligible_total": 0,
+                "excluded_short_total": 0,
+                "has_more": False,
+            },
+        }
+
+    selected_run = _select_calibration_run(run_dirs, run_id)
+    report_path = selected_run / "calibration_report.jsonl"
+    all_rows = _load_jsonl_payload(report_path, limit=100000)
+    eligible_rows = [
+        row for row in all_rows if float(row.get("duration_seconds") or 0) >= 5.0
+    ]
+    eligible_rows.sort(
+        key=lambda row: (
+            str(row.get("video_id", "")),
+            float(row.get("start_seconds") or 0),
+            str(row.get("window_id", "")),
+        )
+    )
+
+    queue_ids = {str(item["id"]) for item in CALIBRATION_REVIEW_QUEUES}
+    selected_queue = queue if queue in queue_ids else "human_review"
+    available_classifications = {
+        str(row.get("classification", ""))
+        for row in eligible_rows
+        if row.get("classification")
+    }
+    if classification and classification not in available_classifications:
+        raise KhojiServerError(f"Unknown calibration classification: {classification}")
+
+    video_counts = Counter(str(row.get("video_id", "")) for row in eligible_rows)
+    if video_id and video_id not in video_counts:
+        raise KhojiServerError(f"Unknown calibration video: {video_id}")
+    video_rows = [
+        row for row in eligible_rows if not video_id or str(row.get("video_id", "")) == video_id
+    ]
+    classification_counts = Counter(
+        str(row.get("classification", "")) for row in video_rows
+    )
+    queue_payloads = [
+        {
+            "id": str(queue_definition["id"]),
+            "label": str(queue_definition["label"]),
+            "count": sum(
+                1
+                for row in video_rows
+                if _calibration_row_matches_queue(row, str(queue_definition["id"]))
+            ),
+        }
+        for queue_definition in CALIBRATION_REVIEW_QUEUES
+    ]
+
+    filtered_rows = [
+        row
+        for row in video_rows
+        if _calibration_row_matches_queue(row, selected_queue)
+        and (
+            not classification
+            or str(row.get("classification", "")) == classification
+        )
+    ]
+    page_limit = max(1, min(limit, 1000))
+    page_offset = _proposal_page_offset(
+        requested_offset=offset,
+        total=len(filtered_rows),
+        page_limit=page_limit,
+    )
+    page_rows = filtered_rows[page_offset : page_offset + page_limit]
+    summary = _load_json_payload(selected_run / "calibration_summary.json")
+    return {
+        "ok": True,
+        "available": True,
+        "runs": runs,
+        "run": {
+            "run_id": selected_run.name,
+            "summary": summary,
+        },
+        "selected": {
+            "queue": selected_queue,
+            "classification": classification,
+            "video_id": video_id,
+        },
+        "queues": queue_payloads,
+        "classifications": [
+            {
+                "id": name,
+                "label": name.replace("_", " "),
+                "count": classification_counts[name],
+            }
+            for name in sorted(classification_counts)
+        ],
+        "videos": [
+            {"video_id": name, "count": video_counts[name]}
+            for name in sorted(video_counts)
+        ],
+        "windows": [
+            _calibration_window_payload(row, run_id=selected_run.name)
+            for row in page_rows
+        ],
+        "page": {
+            "offset": page_offset,
+            "limit": page_limit,
+            "returned": len(page_rows),
+            "total": len(filtered_rows),
+            "eligible_total": len(eligible_rows),
+            "excluded_short_total": len(all_rows) - len(eligible_rows),
+            "has_more": page_offset + page_limit < len(filtered_rows),
+        },
+    }
+
+
+def _calibration_run_dirs(calibration_root: Path) -> list[Path]:
+    if not calibration_root.exists() or not calibration_root.is_dir():
+        return []
+    return sorted(
+        (
+            report_path.parent
+            for report_path in calibration_root.glob("*/calibration_report.jsonl")
+            if report_path.is_file()
+        ),
+        key=lambda path: path.name,
+        reverse=True,
+    )
+
+
+def _select_calibration_run(run_dirs: list[Path], run_id: str) -> Path:
+    if not run_id:
+        return run_dirs[0]
+    for run_dir in run_dirs:
+        if run_dir.name == run_id:
+            return run_dir
+    raise KhojiServerError(f"Unknown calibration run: {run_id}")
+
+
+def _calibration_run_payload(run_dir: Path) -> dict[str, Any]:
+    summary = _load_json_payload(run_dir / "calibration_summary.json")
+    return {
+        "run_id": run_dir.name,
+        "label": run_dir.name.replace("_", " "),
+        "window_count": int(summary.get("window_count") or 0),
+        "eligible_window_count": int(summary.get("eligible_window_count") or 0),
+    }
+
+
+def _calibration_row_matches_queue(row: dict[str, Any], queue: str) -> bool:
+    if queue == "all":
+        return True
+    classification = str(row.get("classification", ""))
+    for queue_definition in CALIBRATION_REVIEW_QUEUES:
+        if queue_definition["id"] == queue:
+            return classification in queue_definition["classifications"]
+    return False
+
+
+def _calibration_window_payload(row: dict[str, Any], *, run_id: str) -> dict[str, Any]:
+    window_id = str(row.get("window_id", ""))
+    video_id = str(row.get("video_id", ""))
+    start_seconds = max(0, int(float(row.get("start_seconds") or 0)))
+    return {
+        **row,
+        "audio_url": "/api/calibration-window-audio?" + urlencode(
+            {"run_id": run_id, "window_id": window_id}
+        ),
+        "youtube_url": "https://www.youtube.com/watch?" + urlencode(
+            {"v": video_id, "t": f"{start_seconds}s"}
+        ),
+    }
+
+
+def _calibration_window_audio_path(
+    calibration_root: Path,
+    *,
+    run_id: str,
+    window_id: str,
+) -> Path:
+    if not window_id:
+        raise KhojiServerError("Calibration window_id is required")
+    run_dirs = _calibration_run_dirs(calibration_root)
+    if not run_dirs:
+        raise KhojiServerError("No calibration reports found")
+    selected_run = _select_calibration_run(run_dirs, run_id)
+    rows = _load_jsonl_payload(selected_run / "calibration_report.jsonl", limit=100000)
+    row = next(
+        (candidate for candidate in rows if str(candidate.get("window_id", "")) == window_id),
+        None,
+    )
+    if row is None:
+        raise KhojiServerError(f"Unknown calibration window: {window_id}")
+    raw_clip_value = str(row.get("clip_path", "")).strip()
+    if not raw_clip_value:
+        raise KhojiServerError(f"Calibration window has no clip path: {window_id}")
+    raw_clip_path = Path(raw_clip_value)
+
+    candidates = [raw_clip_path] if raw_clip_path.is_absolute() else [
+        REPO_ROOT / raw_clip_path,
+        selected_run / raw_clip_path,
+    ]
+    allowed_roots = ((REPO_ROOT / "data").resolve(), calibration_root.resolve())
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if not any(_is_relative_to(resolved, root) for root in allowed_roots):
+            continue
+        if resolved.exists() and resolved.is_file():
+            return resolved
+    raise KhojiServerError(f"Calibration audio clip not found: {raw_clip_path}")
 
 
 def _labeler_state(
@@ -1227,7 +1613,7 @@ def _caption_teacher_payload(
     file_proposals = _load_jsonl_payload(proposal_path, limit=200000)
     phrase_proposals = []
     if phrase_review and canonical_index is not None:
-        phrase_path = proposal_path.with_name("caption_phrase_proposals.v3.jsonl")
+        phrase_path = proposal_path.with_name("caption_phrase_proposals.v4.jsonl")
         phrase_proposals = _load_or_build_caption_phrase_review_proposals(
             raw_tokens,
             canonical_index,
@@ -1373,10 +1759,15 @@ def _caption_phrase_review_proposals(
             normalized_words,
             candidate_records,
             limit=8,
+            loose_words_by_line_id=record_index.get("loose_words_by_line_id"),
         )
         if not ranked_candidates:
             continue
         record, confidence = ranked_candidates[0]
+        word_start, word_end = _caption_phrase_best_word_span(
+            normalized_words,
+            record.word_units,
+        )
         video_id = str(sorted_rows[0].get("video_id", "")) if sorted_rows else ""
         proposal_id = f"{video_id}:phrase:{language}:{event_index:06d}"
         proposals.append(
@@ -1396,16 +1787,20 @@ def _caption_phrase_review_proposals(
                 "candidate_shabad_id": record.shabad_id,
                 "candidate_line_id": record.line_id,
                 "line_order": record.line_order,
-                "word_start_index": 0,
-                "word_end_index": len(record.word_units),
+                "word_start_index": word_start,
+                "word_end_index": word_end,
                 "confidence": round(confidence, 4),
                 "global_confidence": round(confidence, 4),
                 "context_bonus": 0.0,
                 "context_shabad_id": "",
                 "alignment_reason": "caption_event_global_phrase_match",
-                "canonical_words": list(record.word_units),
+                "canonical_words": list(record.word_units[word_start:word_end]),
                 "candidate_options": [
-                    _caption_phrase_option_payload(candidate_record, candidate_confidence)
+                    _caption_phrase_option_payload(
+                        candidate_record,
+                        candidate_confidence,
+                        normalized_words=normalized_words,
+                    )
                     for candidate_record, candidate_confidence in ranked_candidates
                 ],
                 "review_tier": "review_only",
@@ -1497,24 +1892,30 @@ def _apply_soft_caption_phrase_context(
             reason = f"{reason}+soft_local_context" if reason else "soft_local_context"
         if selected_by_context:
             reason = f"{reason}+context_candidate_switch"
+        normalized_words = _string_list(replacement.get("normalized_caption_words"))
+        word_start, word_end = _caption_phrase_best_word_span(
+            normalized_words,
+            record.word_units,
+        )
         replacement.update(
             {
                 "candidate_shabad_id": record.shabad_id,
                 "candidate_line_id": record.line_id,
                 "line_order": record.line_order,
-                "word_start_index": 0,
-                "word_end_index": len(record.word_units),
+                "word_start_index": word_start,
+                "word_end_index": word_end,
                 "confidence": round(selected["adjusted_confidence"], 4),
                 "global_confidence": round(selected["global_confidence"], 4),
                 "context_bonus": round(selected["context_bonus"], 4),
                 "context_shabad_id": context_shabad_id,
                 "alignment_reason": reason,
-                "canonical_words": list(record.word_units),
+                "canonical_words": list(record.word_units[word_start:word_end]),
                 "candidate_options": [
                     {
                         **_caption_phrase_option_payload(
                             option["record"],
                             option["global_confidence"],
+                            normalized_words=normalized_words,
                         ),
                         "context_bonus": round(option["context_bonus"], 4),
                         "adjusted_confidence": round(option["adjusted_confidence"], 4),
@@ -1584,11 +1985,22 @@ def _caption_phrase_record_index(
     records: list[GurmukhiUnitRecord],
 ) -> dict[str, Any]:
     by_line_id = {record.line_id: record for record in records}
-    by_word: dict[str, set[str]] = {}
+    by_loose_word: dict[str, set[str]] = {}
+    loose_words_by_line_id: dict[str, list[str]] = {}
     for record in records:
-        for word in set(record.word_units):
-            by_word.setdefault(word, set()).add(record.line_id)
-    return {"records": records, "by_line_id": by_line_id, "by_word": by_word}
+        line_loose = []
+        for word in record.word_units:
+            loose_w = _loose_gurmukhi_key(word)
+            if loose_w:
+                by_loose_word.setdefault(loose_w, set()).add(record.line_id)
+                line_loose.append(loose_w)
+        loose_words_by_line_id[record.line_id] = line_loose
+    return {
+        "records": records,
+        "by_line_id": by_line_id,
+        "by_loose_word": by_loose_word,
+        "loose_words_by_line_id": loose_words_by_line_id,
+    }
 
 
 def _caption_phrase_candidate_records(
@@ -1596,10 +2008,11 @@ def _caption_phrase_candidate_records(
     record_index: dict[str, Any],
 ) -> list[GurmukhiUnitRecord]:
     by_line_id: dict[str, GurmukhiUnitRecord] = record_index["by_line_id"]
-    by_word: dict[str, set[str]] = record_index["by_word"]
+    by_loose_word: dict[str, set[str]] = record_index["by_loose_word"]
     votes: dict[str, int] = {}
     for word in normalized_words:
-        for line_id in by_word.get(word, set()):
+        loose_w = _loose_gurmukhi_key(word)
+        for line_id in by_loose_word.get(loose_w, set()):
             votes[line_id] = votes.get(line_id, 0) + 1
     if not votes:
         return record_index["records"][:500]
@@ -1614,14 +2027,63 @@ def _caption_phrase_candidate_records(
 def _caption_phrase_option_payload(
     record: GurmukhiUnitRecord,
     global_confidence: float,
+    *,
+    normalized_words: list[str] | None = None,
 ) -> dict[str, Any]:
+    word_start, word_end = _caption_phrase_best_word_span(
+        normalized_words or [],
+        record.word_units,
+    )
     return {
         "shabad_id": record.shabad_id,
         "line_id": record.line_id,
         "line_order": record.line_order,
+        "word_start_index": word_start,
+        "word_end_index": word_end,
         "global_confidence": round(global_confidence, 4),
-        "canonical_words": list(record.word_units),
+        "canonical_words": list(record.word_units[word_start:word_end]),
     }
+
+
+def _caption_phrase_best_word_span(
+    normalized_words: list[str],
+    line_words: list[str],
+) -> tuple[int, int]:
+    if not line_words:
+        return (0, 0)
+    if not normalized_words:
+        return (0, len(line_words))
+    
+    query_loose = [_loose_gurmukhi_key(w) for w in normalized_words if _loose_gurmukhi_key(w)]
+    line_loose = [_loose_gurmukhi_key(w) for w in line_words]
+    
+    if not query_loose:
+        return (0, len(line_words))
+        
+    query_text = "".join(query_loose)
+    query_len = len(query_loose)
+    min_size = max(1, min(len(line_words), query_len - 1))
+    max_size = min(len(line_words), query_len + 2)
+    best_start = 0
+    best_end = min(len(line_words), max(1, query_len))
+    best_score = -1.0
+    
+    for start in range(len(line_words)):
+        for end in range(start + min_size, min(len(line_words), start + max_size) + 1):
+            span_words = line_loose[start:end]
+            span_text = "".join(span_words)
+            char_score = SequenceMatcher(None, query_text, span_text).ratio()
+            
+            matched = sum(1 for qw in query_loose if qw in span_words)
+            word_score = matched / query_len
+            
+            length_penalty = abs((end - start) - query_len) * 0.025
+            score = (0.62 * char_score) + (0.38 * word_score) - length_penalty
+            if score > best_score:
+                best_score = score
+                best_start = start
+                best_end = end
+    return (best_start, best_end)
 
 
 def _rank_caption_phrase_lines(
@@ -1629,20 +2091,42 @@ def _rank_caption_phrase_lines(
     records: list[GurmukhiUnitRecord],
     *,
     limit: int,
+    loose_words_by_line_id: dict[str, list[str]] | None = None,
 ) -> list[tuple[GurmukhiUnitRecord, float]]:
     if not normalized_words:
         return []
     query_text = "".join(normalized_words)
-    scored: list[tuple[float, float, GurmukhiUnitRecord]] = []
+    query_loose = [_loose_gurmukhi_key(w) for w in normalized_words if _loose_gurmukhi_key(w)]
+    
+    # 1. Fast word-level screening of all candidates
+    pre_scored = []
     for record in records:
         if not record.word_units:
             continue
-        line_text = "".join(record.word_units)
-        char_score = SequenceMatcher(None, query_text, line_text).ratio()
-        word_score = _caption_phrase_word_score(normalized_words, record.word_units)
+        if loose_words_by_line_id is not None:
+            line_loose = loose_words_by_line_id.get(record.line_id, [])
+        else:
+            line_loose = [_loose_gurmukhi_key(w) for w in record.word_units if _loose_gurmukhi_key(w)]
+        word_score = _caption_phrase_word_score(query_loose, line_loose)
+        pre_scored.append((word_score, record))
+        
+    # 2. Sort and select top candidates for detailed sub-span alignment
+    pre_scored.sort(key=lambda item: item[0], reverse=True)
+    top_candidates = pre_scored[:25]
+    
+    # 3. Detailed alignment scoring on top candidates
+    scored: list[tuple[float, float, GurmukhiUnitRecord]] = []
+    for word_score, record in top_candidates:
+        word_start, word_end = _caption_phrase_best_word_span(
+            normalized_words,
+            record.word_units,
+        )
+        span_text = "".join(record.word_units[word_start:word_end])
+        char_score = SequenceMatcher(None, query_text, span_text).ratio()
         confidence = (0.58 * char_score) + (0.42 * word_score)
         if confidence >= 0.58:
             scored.append((confidence, word_score, record))
+            
     scored.sort(
         key=lambda item: (
             item[0],
@@ -1663,21 +2147,21 @@ def _best_caption_phrase_line(
 
 
 def _caption_phrase_word_score(
-    normalized_words: list[str],
-    line_words: list[str],
+    query_loose: list[str],
+    line_loose: list[str],
 ) -> float:
-    if not normalized_words or not line_words:
+    if not query_loose or not line_loose:
         return 0.0
     matched = 0.0
-    for word in normalized_words:
-        best = max(SequenceMatcher(None, word, line_word).ratio() for line_word in line_words)
+    for word_loose in query_loose:
+        best = max(SequenceMatcher(None, word_loose, lw).ratio() for lw in line_loose)
         if best >= 0.92:
             matched += 1.0
         elif best >= 0.72:
             matched += 0.75
         elif best >= 0.55:
             matched += 0.35
-    return matched / len(normalized_words)
+    return matched / len(query_loose)
 
 
 def _caption_review_path(

@@ -1,5 +1,4 @@
 const mobileReviewAudio = document.getElementById("mobileReviewAudio");
-const mobileClipAudio = document.getElementById("mobileClipAudio");
 const mobileRecordingSelect = document.getElementById("mobileRecordingSelect");
 const mobileReviewMode = document.getElementById("mobileReviewMode");
 const mobileReviewTitle = document.getElementById("mobileReviewTitle");
@@ -16,6 +15,7 @@ const mobileProposalTime = document.getElementById("mobileProposalTime");
 const mobileReviewBadge = document.getElementById("mobileReviewBadge");
 const mobileCanonicalWords = document.getElementById("mobileCanonicalWords");
 const mobileRawWords = document.getElementById("mobileRawWords");
+const mobileSelectedLineWords = document.getElementById("mobileSelectedLineWords");
 const mobileProposalMeta = document.getElementById("mobileProposalMeta");
 const mobileAcceptButton = document.getElementById("mobileAcceptButton");
 const mobileRejectButton = document.getElementById("mobileRejectButton");
@@ -29,30 +29,34 @@ const mobileDiagnostics = document.getElementById("mobileDiagnostics");
 const mobileSelfTestButton = document.getElementById("mobileSelfTestButton");
 
 const params = new URLSearchParams(window.location.search);
+const requestedShabadId = params.get("shabad_id") || "";
 let state = null;
 let recordingId = params.get("recording_id") || "";
-let selectedShabadId = params.get("shabad_id") || "";
+let selectedShabadId = requestedShabadId;
+let shabadLockedToUrl = Boolean(requestedShabadId);
 let reviewMode = reviewModeFromValue(
   params.get("review_mode") || window.localStorage.getItem("khoji-mobile-review-mode") || "unreviewed",
 );
 let proposals = [];
 let proposalOffset = parseNonnegativeInt(params.get("proposal_offset") || "0");
-const proposalLimit = 250;
+const proposalLimit = 1000;
 let currentProposalIndex = 0;
 let currentAudioUrl = "";
-let currentClipUrl = "";
 let loopEnabled = false;
+let suppressTimeSync = false;
+let pendingSeek = null;
+let shabadLoadInFlight = "";
 let searchTimer = null;
 let lastLoadDiagnostic = null;
 let lastSaveDiagnostic = null;
 let selfTestDiagnostic = null;
 let lastReviewedProposalId = "";
 let audioDiagnostic = "idle";
-let clipDiagnostic = "idle";
 
 mobileRecordingSelect.addEventListener("change", async () => {
   recordingId = mobileRecordingSelect.value;
   selectedShabadId = "";
+  shabadLockedToUrl = false;
   proposalOffset = 0;
   currentProposalIndex = 0;
   await loadMobileState({ chooseFirstUnreviewed: true });
@@ -94,33 +98,27 @@ mobileLineSearch.addEventListener("input", () => {
 });
 
 mobileReviewAudio.addEventListener("timeupdate", () => {
+  syncProposalToAudioTime();
   if (!loopEnabled) return;
   const proposal = currentProposal();
   if (!proposal) return;
   const start = Math.max(0, Number(proposal.token_start_ms || 0) / 1000 - 1.5);
   const end = Number(proposal.token_end_ms || 0) / 1000 + 3;
   if (mobileReviewAudio.currentTime > end) {
-    mobileReviewAudio.currentTime = start;
+    seekTo(start, { suppressSync: true });
     mobileReviewAudio.play().catch(() => {});
   }
 });
+mobileReviewAudio.addEventListener("seeked", () => syncProposalToAudioTime({ force: true }));
 for (const eventName of ["loadedmetadata", "playing", "pause", "waiting", "stalled", "error"]) {
   mobileReviewAudio.addEventListener(eventName, () => {
     audioDiagnostic = audioEventLabel(eventName);
     renderDiagnostics();
+    if (eventName === "loadedmetadata") {
+      applyPendingSeek();
+    }
   });
 }
-for (const eventName of ["loadedmetadata", "playing", "pause", "waiting", "stalled", "error", "ended"]) {
-  mobileClipAudio.addEventListener(eventName, () => {
-    clipDiagnostic = audioEventLabel(eventName);
-    renderDiagnostics();
-  });
-}
-mobileClipAudio.addEventListener("ended", () => {
-  if (!loopEnabled || !currentProposal()) return;
-  mobileClipAudio.currentTime = 0;
-  mobileClipAudio.play().catch(() => {});
-});
 
 loadMobileState({ chooseFirstUnreviewed: true }).catch((error) => {
   setStatus(error.message || "Could not load mobile review");
@@ -128,7 +126,11 @@ loadMobileState({ chooseFirstUnreviewed: true }).catch((error) => {
   renderDiagnostics();
 });
 
-async function loadMobileState({ chooseFirstUnreviewed = false } = {}) {
+async function loadMobileState({
+  chooseFirstUnreviewed = false,
+  preserveProposalId = "",
+  seekAfterLoad = true,
+} = {}) {
   setStatus("Loading...");
   const startedAt = window.performance.now();
   const response = await fetch(mobileStateUrl());
@@ -148,7 +150,12 @@ async function loadMobileState({ chooseFirstUnreviewed = false } = {}) {
   selectedShabadId = state.shabad?.shabad_id || state.caption_teacher?.dominant_shabad_id || "";
   proposalOffset = Number(state.caption_teacher?.proposal_page?.offset || 0);
   proposals = state.caption_teacher?.proposals || [];
-  if (chooseFirstUnreviewed && reviewMode !== "unreviewed") {
+  if (preserveProposalId) {
+    const preservedIndex = proposals.findIndex((proposal) => proposal.proposal_id === preserveProposalId);
+    if (preservedIndex >= 0) {
+      currentProposalIndex = preservedIndex;
+    }
+  } else if (chooseFirstUnreviewed && reviewMode !== "unreviewed") {
     currentProposalIndex = firstUnreviewedIndex();
   }
   if (currentProposalIndex >= proposals.length) {
@@ -161,7 +168,10 @@ async function loadMobileState({ chooseFirstUnreviewed = false } = {}) {
   }
   render();
   updateUrl();
-  seekToCurrentProposal();
+  if (seekAfterLoad) {
+    seekToCurrentProposal();
+  }
+  ensureCurrentProposalShabadLoaded();
   setStatus("Ready");
 }
 
@@ -283,7 +293,6 @@ function renderDiagnostics() {
     `self-test: ${selfTest}`,
     ...failedChecks.map((check) => `  ${check}`),
     `audio: ${audioDiagnostic}, t=${Math.round(mobileReviewAudio.currentTime || 0)}s`,
-    `clip: ${clipDiagnostic}`,
     `save: ${save}`,
   ].join("\n");
 }
@@ -297,6 +306,7 @@ function renderProposal() {
       ? "No unreviewed caption proposals"
       : "No reviewable caption proposals";
     mobileRawWords.textContent = "";
+    mobileSelectedLineWords.textContent = "";
     mobileProposalMeta.textContent = reviewMode === "unreviewed"
       ? "Switch to all proposals to audit earlier review decisions."
       : "";
@@ -311,10 +321,14 @@ function renderProposal() {
     "mobile-review-badge",
     review ? `reviewed-${review.action}` : "",
   ].filter(Boolean).join(" ");
-  mobileCanonicalWords.textContent = wordsText(proposal.canonical_words) || "No canonical match";
-  mobileRawWords.textContent = wordsText(proposal.raw_caption_words);
+  const captionPhrase = wordsText(proposal.raw_caption_words);
+  const selectedLine = wordsText(proposal.canonical_words) || "No canonical match";
+  mobileCanonicalWords.textContent = selectedLine;
+  mobileRawWords.textContent = captionPhrase || "No caption phrase";
+  mobileSelectedLineWords.textContent = selectedLine;
   mobileProposalMeta.textContent = [
     proposal.candidate_line_id || "unresolved",
+    wordRangeText(proposal),
     proposal.status,
     proposal.review_tier,
     formatConfidence(proposal.confidence),
@@ -325,28 +339,79 @@ function renderProposal() {
 function renderShabadLines() {
   const lines = state?.shabad?.lines || [];
   const proposal = currentProposal();
-  mobileShabadLines.replaceChildren(...lines.map((line) => correctionLineButton(line, proposal)));
+  mobileShabadLines.replaceChildren(...lines.map((line) => mobileShabadLineElement(line, proposal)));
 }
 
-function correctionLineButton(line, proposal) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = [
-    "mobile-line-button",
+function mobileShabadLineElement(line, proposal) {
+  const card = document.createElement("div");
+  card.dataset.lineId = line.line_id;
+  card.className = [
+    "mobile-shabad-line",
     proposal?.candidate_line_id === line.line_id ? "candidate" : "",
+    teacherWordRangeForLine(proposal, line.line_id) ? "teacher-word-line" : "",
   ].filter(Boolean).join(" ");
-  button.addEventListener("click", () => reviewCurrentProposal("correct", line.line_id));
 
-  const order = document.createElement("span");
-  order.className = "mobile-line-order";
+  const order = document.createElement("button");
+  order.type = "button";
+  order.className = "mobile-line-order-button";
   order.textContent = String(line.order);
+  order.addEventListener("click", () => reviewCurrentProposal("correct", line.line_id));
 
-  const text = document.createElement("span");
-  text.className = "mobile-line-text";
-  text.textContent = line.text || line.gurmukhi || line.transliteration || line.line_id;
+  const content = document.createElement("div");
+  content.className = "mobile-line-content";
 
-  button.append(order, text);
-  return button;
+  const words = document.createElement("div");
+  words.className = "mobile-word-strip";
+  words.append(...mobileLineWordButtons(line, proposal));
+
+  const subtext = document.createElement("div");
+  subtext.className = "mobile-line-subtext";
+  subtext.textContent = proposal?.candidate_line_id === line.line_id
+    ? "Tap a highlighted word to reject this citation."
+    : "";
+
+  content.append(words, subtext);
+  card.append(order, content);
+  return card;
+}
+
+function mobileLineWordButtons(line, proposal) {
+  const range = teacherWordRangeForLine(proposal, line.line_id);
+  const words = Array.isArray(line.word_units) && line.word_units.length
+    ? line.word_units
+    : String(line.text || line.gurmukhi || "").split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mobile-word whole-line";
+    button.textContent = line.text || line.gurmukhi || line.line_id;
+    button.addEventListener("click", () => reviewCurrentProposal("correct", line.line_id));
+    return [button];
+  }
+  return words.map((word, index) => {
+    const isCurrent = Boolean(range && index >= range.start && index < range.end);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = [
+      "mobile-word",
+      isCurrent ? "teacher-current" : "",
+    ].filter(Boolean).join(" ");
+    button.textContent = word;
+    button.setAttribute(
+      "aria-label",
+      isCurrent
+        ? `Reject word citation ${word}`
+        : `Correct current proposal to line ${line.order}`,
+    );
+    button.addEventListener("click", () => {
+      if (isCurrent) {
+        rejectCurrentWordCitation(line, index, word);
+        return;
+      }
+      reviewCurrentProposal("correct", line.line_id);
+    });
+    return button;
+  });
 }
 
 function renderButtons() {
@@ -364,7 +429,21 @@ function renderButtons() {
   mobileUndoButton.disabled = !lastReviewedProposalId;
 }
 
-async function reviewCurrentProposal(action, correctedLineId = "") {
+async function rejectCurrentWordCitation(line, wordIndex, word) {
+  const proposal = currentProposal();
+  if (!proposal) return;
+  const range = teacherWordRangeForLine(proposal, line.line_id);
+  const note = [
+    "word_reject",
+    `line_id=${line.line_id}`,
+    `word_index=${wordIndex}`,
+    `word=${word}`,
+    range ? `proposal_range=${range.start}:${range.end}` : "",
+  ].filter(Boolean).join(" ");
+  await reviewCurrentProposal("reject", "", note);
+}
+
+async function reviewCurrentProposal(action, correctedLineId = "", note = "") {
   const proposal = currentProposal();
   if (!proposal) return;
   setStatus("Saving review...");
@@ -376,6 +455,7 @@ async function reviewCurrentProposal(action, correctedLineId = "") {
       proposal_id: proposal.proposal_id,
       action,
       corrected_line_id: correctedLineId,
+      note,
     }),
   });
   const payload = await response.json();
@@ -383,6 +463,7 @@ async function reviewCurrentProposal(action, correctedLineId = "") {
     ok: response.ok && !payload.error,
     status: response.status,
     action,
+    note,
     proposal_id: proposal.proposal_id,
   };
   if (!response.ok || payload.error) {
@@ -399,7 +480,7 @@ async function reviewCurrentProposal(action, correctedLineId = "") {
     render();
     moveProposal(1, { skipReviewed: true });
   }
-  setStatus("Review saved");
+  setStatus(note.startsWith("word_reject") ? "Word citation rejected" : "Review saved");
 }
 
 async function undoLastReview() {
@@ -466,7 +547,7 @@ async function searchLines(query) {
     return;
   }
   const results = payload.results || [];
-  mobileSearchResults.replaceChildren(...results.map((line) => correctionLineButton(line, currentProposal())));
+  mobileSearchResults.replaceChildren(...results.map((line) => mobileShabadLineElement(line, currentProposal())));
   setStatus(results.length ? "Search ready" : "No matches");
 }
 
@@ -501,8 +582,10 @@ function moveProposal(delta, { skipReviewed = false } = {}) {
     nextIndex = clamp(nextIndex, 0, proposals.length - 1);
   }
   currentProposalIndex = nextIndex;
+  ensureCurrentProposalShabadLoaded();
   render();
   seekToCurrentProposal();
+  scrollCurrentShabadLineIntoView();
 }
 
 function seekToCurrentProposal() {
@@ -515,43 +598,15 @@ async function playCurrentProposal() {
   const proposal = currentProposal();
   if (!proposal) return;
   try {
-    setStatus("Loading clip...");
-    await playCurrentProposalClip(proposal);
-    setStatus("Playing clip");
+    setStatus("Loading audio...");
+    const playPromise = startUserActivatedPlayback();
+    await ensureAudioMetadata();
+    seekToCurrentProposal();
+    await playPromise;
+    setStatus("Playing segment");
   } catch (error) {
-    try {
-      setStatus("Clip failed; trying full recording...");
-      await playCurrentProposalFromFullRecording();
-      setStatus("Playing from full recording");
-    } catch (fallbackError) {
-      setStatus(fallbackError.message || error.message || "Tap the audio control to start playback");
-    }
+    setStatus(error.message || "Tap the audio control to start playback");
   }
-}
-
-async function playCurrentProposalClip(proposal) {
-  mobileReviewAudio.pause();
-  const nextClipUrl = proposalClipUrl(proposal);
-  if (nextClipUrl !== currentClipUrl) {
-    currentClipUrl = nextClipUrl;
-    mobileClipAudio.src = currentClipUrl;
-  }
-  clipDiagnostic = "loading clip";
-  renderDiagnostics();
-  try {
-    mobileClipAudio.currentTime = 0;
-  } catch {
-    // Some mobile browsers do not allow currentTime changes until metadata exists.
-  }
-  await mobileClipAudio.play();
-}
-
-async function playCurrentProposalFromFullRecording() {
-  mobileClipAudio.pause();
-  const playPromise = startUserActivatedPlayback();
-  await ensureAudioMetadata();
-  seekToCurrentProposal();
-  await playPromise;
 }
 
 function startUserActivatedPlayback() {
@@ -596,17 +651,113 @@ function seekRelative(deltaSeconds) {
   seekTo((mobileReviewAudio.currentTime || 0) + deltaSeconds);
 }
 
-function seekTo(seconds) {
-  if (mobileReviewAudio.readyState < 1) return;
+function seekTo(seconds, { suppressSync: shouldSuppressSync = false } = {}) {
+  if (mobileReviewAudio.readyState < 1) {
+    pendingSeek = { seconds, suppressSync: shouldSuppressSync };
+    audioDiagnostic = "loading metadata";
+    renderDiagnostics();
+    mobileReviewAudio.load();
+    return;
+  }
   const duration = Number.isFinite(mobileReviewAudio.duration) ? mobileReviewAudio.duration : Number.MAX_SAFE_INTEGER;
-  mobileReviewAudio.currentTime = clamp(seconds, 0, duration);
+  suppressTimeSync = shouldSuppressSync;
+  try {
+    mobileReviewAudio.currentTime = clamp(seconds, 0, duration);
+    if (!shouldSuppressSync) {
+      syncProposalToAudioTime({ force: true });
+    }
+  } finally {
+    suppressTimeSync = false;
+  }
 }
 
-function proposalClipUrl(proposal) {
-  const url = new URL("/api/proposal-audio", window.location.origin);
-  url.searchParams.set("recording_id", recordingId);
-  url.searchParams.set("proposal_id", proposal.proposal_id || "");
-  return `${url.pathname}${url.search}`;
+function applyPendingSeek() {
+  if (!pendingSeek) return;
+  const nextSeek = pendingSeek;
+  pendingSeek = null;
+  seekTo(nextSeek.seconds, { suppressSync: nextSeek.suppressSync });
+}
+
+function syncProposalToAudioTime({ force = false } = {}) {
+  if (suppressTimeSync || !proposals.length) return;
+  const nextIndex = proposalIndexAtTime((mobileReviewAudio.currentTime || 0) * 1000);
+  if (nextIndex < 0 || (!force && nextIndex === currentProposalIndex)) return;
+  currentProposalIndex = nextIndex;
+  ensureCurrentProposalShabadLoaded();
+  renderProgress();
+  renderProposal();
+  renderShabadLines();
+  renderButtons();
+  renderDiagnostics();
+  if (!mobileReviewAudio.paused) {
+    scrollCurrentShabadLineIntoView();
+  }
+}
+
+async function ensureCurrentProposalShabadLoaded() {
+  if (shabadLockedToUrl) return;
+  const proposal = currentProposal();
+  const candidateShabadId = proposal?.candidate_shabad_id || "";
+  if (
+    !candidateShabadId
+    || candidateShabadId === state?.shabad?.shabad_id
+    || candidateShabadId === shabadLoadInFlight
+  ) {
+    return;
+  }
+  shabadLoadInFlight = candidateShabadId;
+  selectedShabadId = candidateShabadId;
+  try {
+    await loadMobileState({
+      preserveProposalId: proposal.proposal_id || "",
+      seekAfterLoad: false,
+    });
+  } catch (error) {
+    setStatus(error.message || "Could not load proposal shabad");
+  } finally {
+    shabadLoadInFlight = "";
+  }
+}
+
+function teacherWordRangeForLine(proposal, lineId) {
+  if (!proposal || proposal.candidate_line_id !== lineId) return null;
+  const start = Number(proposal.word_start_index);
+  const end = Number(proposal.word_end_index);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return null;
+  return { start, end };
+}
+
+function scrollCurrentShabadLineIntoView() {
+  const lineId = currentProposal()?.candidate_line_id || "";
+  if (!lineId || mobileLineSearch.value.trim()) return;
+  const selector = `.mobile-shabad-line[data-line-id="${cssEscape(lineId)}"]`;
+  const element = mobileShabadLines.querySelector(selector);
+  if (element) {
+    element.scrollIntoView({ block: "center", behavior: mobileReviewAudio.paused ? "auto" : "smooth" });
+  }
+}
+
+function proposalIndexAtTime(timeMs) {
+  const numericTime = Number(timeMs || 0);
+  const activeIndex = proposals.findIndex((proposal) => {
+    const start = Number(proposal.token_start_ms || 0);
+    const end = Number(proposal.token_end_ms || 0);
+    return numericTime >= start && numericTime <= Math.max(start, end);
+  });
+  if (activeIndex >= 0) return activeIndex;
+
+  let nearestIndex = -1;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  proposals.forEach((proposal, index) => {
+    const start = Number(proposal.token_start_ms || 0);
+    const end = Number(proposal.token_end_ms || start);
+    const distance = numericTime < start ? start - numericTime : numericTime - end;
+    if (distance >= 0 && distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestIndex = index;
+    }
+  });
+  return nearestDistance <= 6000 ? nearestIndex : -1;
 }
 
 function currentProposal() {
@@ -707,6 +858,18 @@ function wordsText(words) {
 
 function formatConfidence(value) {
   return `${Math.round(Number(value || 0) * 100)}%`;
+}
+
+function wordRangeText(proposal) {
+  const start = Number(proposal?.word_start_index);
+  const end = Number(proposal?.word_end_index);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return "";
+  return `words ${start}:${end}`;
+}
+
+function cssEscape(value) {
+  if (window.CSS?.escape) return window.CSS.escape(value);
+  return String(value).replace(/["\\]/g, "\\$&");
 }
 
 function msRange(startMs, endMs) {

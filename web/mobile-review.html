@@ -14,7 +14,10 @@
           <h1 id="mobileReviewTitle">Loading...</h1>
           <p id="mobileReviewMeta" class="shabad-details"></p>
         </div>
-        <a class="plain-link" href="/labeler">Desktop</a>
+        <nav class="calibration-header-links" aria-label="Review navigation">
+          <a class="plain-link" href="/calibration-review">Windows</a>
+          <a class="plain-link" href="/labeler">Desktop</a>
+        </nav>
       </header>
 
       <section class="mobile-review-picker" aria-label="Recording picker">
@@ -35,10 +38,9 @@
 
       <section class="mobile-player" aria-label="Audio review controls">
         <audio id="mobileReviewAudio" controls preload="none"></audio>
-        <audio id="mobileClipAudio" preload="none"></audio>
         <div class="mobile-player-buttons">
           <button id="mobileBackButton" type="button">-5s</button>
-          <button id="mobilePlayClipButton" type="button">Play Clip</button>
+          <button id="mobilePlayClipButton" type="button">Play Segment</button>
           <button id="mobileForwardButton" type="button">+5s</button>
           <button id="mobileLoopButton" type="button" aria-pressed="false">Loop Off</button>
         </div>
@@ -63,7 +65,16 @@
         </div>
         <div id="mobileReviewBadge" class="mobile-review-badge">Unreviewed</div>
         <h2 id="mobileCanonicalWords">No proposal</h2>
-        <p id="mobileRawWords" class="mobile-raw-caption"></p>
+        <div class="mobile-phrase-grid" aria-label="Caption phrase and selected line">
+          <div>
+            <div class="mobile-phrase-label">Caption Phrase</div>
+            <p id="mobileRawWords" class="mobile-raw-caption"></p>
+          </div>
+          <div>
+            <div class="mobile-phrase-label">Selected Line</div>
+            <p id="mobileSelectedLineWords" class="mobile-selected-line"></p>
+          </div>
+        </div>
         <p id="mobileProposalMeta" class="mobile-proposal-meta"></p>
       </section>
 
@@ -75,9 +86,9 @@
       </section>
 
       <section class="mobile-correct-panel" aria-label="Correct proposal">
-        <h2>Correct Line</h2>
+        <h2>Full Shabad</h2>
         <div class="mobile-search-row">
-          <input id="mobileLineSearch" type="search" placeholder="Search SGGS line" autocomplete="off" />
+          <input id="mobileLineSearch" type="search" placeholder="Search SGGS to correct line" autocomplete="off" />
         </div>
         <div id="mobileSearchResults" class="mobile-line-list"></div>
         <div id="mobileShabadLines" class="mobile-line-list"></div>

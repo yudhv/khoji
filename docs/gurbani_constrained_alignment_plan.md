@@ -1,5 +1,24 @@
 # Gurbani-Constrained Audio Alignment Plan
 
+## Current Experiment and Collection Plan
+
+Direction update, 2026-10-09: native iPhone collection is dropped. Use the
+[YouTube-first bulk labeling plan](youtube_bulk_labeling_plan.md) for the active
+data track: reuse downloaded SGPC audio/captions, audit existing teacher evidence,
+and produce acoustically checked canonical line spans. Subscription-backed text
+review is useful but is not direct listening; the tested audio attachment path
+was unsupported. Model-generated labels remain distinct from human gold.
+
+As of 2026-10-08, the frozen EmbeddingGemma 2 audio/text experiment has completed;
+fine-tuning and native iPhone collection have not. The next proposed sequence,
+measured retrieval-manifest inventory, exact-line evaluation gates, and positive/negative
+sampling design are in the
+[fine-tuning and collection plan](embeddinggemma2_finetuning_and_collection_plan.md).
+It preserves this document's Gurmukhi-only, shabad-first architecture. Its current
+baseline evidence supersedes earlier estimates of usable training-data volume.
+The YouTube plan additionally inventories a separate 51-hour teacher-evidence
+pool; that pool is not yet a verified exact-line training set.
+
 ## Purpose
 
 Build the next Khoji model track around a Gurmukhi-only, canonical Guru Granth Sahib

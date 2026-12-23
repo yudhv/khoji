@@ -73,8 +73,105 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(proposals[0]["status"], "phrase_match")
         self.assertEqual(proposals[0]["candidate_shabad_id"], "SGGS:U0B")
         self.assertEqual(proposals[0]["candidate_line_id"], "SGGS:TVYR")
+        self.assertEqual(proposals[0]["word_start_index"], 0)
+        self.assertEqual(proposals[0]["word_end_index"], 5)
+        self.assertEqual(
+            proposals[0]["canonical_words"],
+            ["ਜਾ", "ਤੂ", "ਮੇਰੈ", "ਵਲਿ", "ਹੈ"],
+        )
         self.assertEqual(proposals[0]["review_tier"], "review_only")
         self.assertFalse(proposals[0]["training_candidate"])
+
+    def test_caption_phrase_review_proposals_spelling_insensitive_matching(self) -> None:
+        canonical_index = CanonicalGurmukhiIndex(
+            compile_gurmukhi_unit_records(
+                [
+                    Shabad(
+                        shabad_id="SGGS:MNB",
+                        title="Svaiyay Fourth Mehl",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:MNB",
+                                line_id="SGGS:B1K8",
+                                order=1,
+                                gurmukhi="ਹਮ ਅਵਗੁਣਿ ਭਰੇ. ਏਕੁ ਗੁਣੁ ਨਾਹੀ; ਅੰਮ੍ਰਿਤੁ ਛਾਡਿ. ਬਿਖੈ ਬਿਖੁ ਖਾਈ ॥",
+                            ),
+                        ),
+                    ),
+                ]
+            )
+        )
+        token_rows = [
+            {
+                "token_id": f"vid:pa-orig:{index:06d}",
+                "video_id": "vid",
+                "language": "pa-orig",
+                "token_text": word,
+                "normalized_text": word,
+                "start_ms": 10000 + (index * 400),
+                "end_ms": 10400 + (index * 400),
+                "event_index": 5,
+                "token_index": index,
+                "event_text": "ਇਕ ਗੁਣ ਨਾਹੀ",
+            }
+            for index, word in enumerate(["ਇਕ", "ਗੁਣ", "ਨਾਹੀ"])
+        ]
+
+        proposals = _caption_phrase_review_proposals(token_rows, canonical_index)
+
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["status"], "phrase_match")
+        self.assertEqual(proposals[0]["candidate_shabad_id"], "SGGS:MNB")
+        self.assertEqual(proposals[0]["candidate_line_id"], "SGGS:B1K8")
+        self.assertEqual(proposals[0]["word_start_index"], 3)
+        self.assertEqual(proposals[0]["word_end_index"], 6)
+        self.assertEqual(
+            proposals[0]["canonical_words"],
+            ["ਏਕੁ", "ਗੁਣੁ", "ਨਾਹੀ"],
+        )
+
+    def test_caption_phrase_review_spans_suffix_phrase_inside_line(self) -> None:
+        canonical_index = CanonicalGurmukhiIndex(
+            compile_gurmukhi_unit_records(
+                [
+                    Shabad(
+                        shabad_id="SGGS:VMD",
+                        title="Expected",
+                        lines=(
+                            Line(
+                                shabad_id="SGGS:VMD",
+                                line_id="SGGS:8WORDS",
+                                order=5,
+                                gurmukhi="ਤੁਧੁ ਸਭੁ ਕਿਛੁ ਮੈਨੋ ਸਉਪਿਆ ਜਾ ਤੇਰਾ ਬੰਦਾ ॥",
+                            ),
+                        ),
+                    ),
+                ]
+            )
+        )
+        token_rows = [
+            {
+                "token_id": f"vid:pa:{index:06d}",
+                "video_id": "vid",
+                "language": "pa",
+                "token_text": word,
+                "normalized_text": word,
+                "start_ms": 10000 + (index * 400),
+                "end_ms": 10400 + (index * 400),
+                "event_index": 7,
+                "token_index": index,
+                "event_text": "ਜਾ ਤੇਰਾ ਬੰਦਾ",
+            }
+            for index, word in enumerate(["ਜਾ", "ਤੇਰਾ", "ਬੰਦਾ"])
+        ]
+
+        proposals = _caption_phrase_review_proposals(token_rows, canonical_index)
+
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["candidate_line_id"], "SGGS:8WORDS")
+        self.assertEqual(proposals[0]["word_start_index"], 5)
+        self.assertEqual(proposals[0]["word_end_index"], 8)
+        self.assertEqual(proposals[0]["canonical_words"], ["ਜਾ", "ਤੇਰਾ", "ਬੰਦਾ"])
 
     def test_caption_phrase_review_keeps_outside_line_despite_local_context(self) -> None:
         canonical_index = CanonicalGurmukhiIndex(
@@ -163,6 +260,7 @@ class ServerTests(unittest.TestCase):
             corpus_path = _write_corpus_fixture(root)
             manifest_path, audio_path = _write_manifest_fixture(root)
             recording_manifest_path = _write_recording_manifest_fixture(root, audio_path)
+            calibration_root = _write_calibration_fixture(root)
             server = create_server(
                 corpus_path=corpus_path,
                 manifest_path=manifest_path,
@@ -170,6 +268,7 @@ class ServerTests(unittest.TestCase):
                 port=0,
                 static_dir=DEFAULT_STATIC_DIR,
                 recording_manifest_path=recording_manifest_path,
+                calibration_root=calibration_root,
             )
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -226,23 +325,110 @@ class ServerTests(unittest.TestCase):
 
                 mobile_html = urlopen(f"{base_url}/mobile-review", timeout=5).read().decode("utf-8")
                 self.assertIn("mobileReviewAudio", mobile_html)
-                self.assertIn("mobileClipAudio", mobile_html)
+                self.assertNotIn("mobileClipAudio", mobile_html)
                 self.assertIn('preload="none"', mobile_html)
                 self.assertIn("mobileDiagnostics", mobile_html)
                 self.assertIn("mobileReviewMode", mobile_html)
                 self.assertIn("mobileAcceptButton", mobile_html)
                 self.assertIn("mobileUndoButton", mobile_html)
                 self.assertIn("mobileSelfTestButton", mobile_html)
+                self.assertIn("mobileSelectedLineWords", mobile_html)
+                self.assertIn("Caption Phrase", mobile_html)
+                self.assertIn("Selected Line", mobile_html)
+                self.assertIn("Full Shabad", mobile_html)
                 mobile_js = urlopen(f"{base_url}/mobile-review.js", timeout=5).read().decode("utf-8")
                 self.assertIn("/api/mobile-review-state", mobile_js)
                 self.assertIn("/api/mobile-review-self-test", mobile_js)
-                self.assertIn("/api/proposal-audio", mobile_js)
+                self.assertNotIn("mobileClipAudio", mobile_js)
                 self.assertIn("/api/caption-review", mobile_js)
                 self.assertIn("renderDiagnostics", mobile_js)
                 self.assertIn("ensureAudioMetadata", mobile_js)
                 self.assertIn("startUserActivatedPlayback", mobile_js)
+                self.assertIn("applyPendingSeek", mobile_js)
+                self.assertIn("syncProposalToAudioTime", mobile_js)
+                self.assertIn("proposalIndexAtTime", mobile_js)
+                self.assertIn("teacherWordRangeForLine", mobile_js)
+                self.assertIn("rejectCurrentWordCitation", mobile_js)
+                self.assertIn("word_reject", mobile_js)
+                self.assertIn("ensureCurrentProposalShabadLoaded", mobile_js)
+                self.assertIn("shabadLockedToUrl", mobile_js)
                 self.assertIn("unreview", mobile_js)
                 self.assertIn("Unreviewed", mobile_html)
+
+                calibration_html = urlopen(
+                    f"{base_url}/calibration-review",
+                    timeout=5,
+                ).read().decode("utf-8")
+                self.assertIn("calibrationQueueSelect", calibration_html)
+                self.assertIn("calibrationClassificationSelect", calibration_html)
+                self.assertIn("calibrationAudio", calibration_html)
+                self.assertIn("Gemini Audio", calibration_html)
+                self.assertIn("Canonical Sanitizer", calibration_html)
+                self.assertIn("YouTube Raw", calibration_html)
+                calibration_js = urlopen(
+                    f"{base_url}/calibration-review.js",
+                    timeout=5,
+                ).read().decode("utf-8")
+                self.assertIn("/api/calibration-review-state", calibration_js)
+                self.assertIn("classificationTone", calibration_js)
+
+                calibration_state = json.loads(
+                    urlopen(
+                        f"{base_url}/api/calibration-review-state",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertTrue(calibration_state["available"])
+                self.assertEqual(calibration_state["run"]["run_id"], "iteration_002_fixture")
+                self.assertEqual(calibration_state["selected"]["queue"], "human_review")
+                self.assertEqual(calibration_state["page"]["total"], 3)
+                self.assertEqual(calibration_state["page"]["eligible_total"], 5)
+                self.assertEqual(calibration_state["page"]["excluded_short_total"], 1)
+                self.assertEqual(
+                    {queue["id"]: queue["count"] for queue in calibration_state["queues"]},
+                    {
+                        "human_review": 3,
+                        "errors": 1,
+                        "abstentions": 1,
+                        "uncertain": 1,
+                        "model_retry": 1,
+                        "confirmed": 1,
+                        "all": 5,
+                    },
+                )
+                self.assertTrue(
+                    all(window["audio_url"] for window in calibration_state["windows"])
+                )
+
+                error_windows = json.loads(
+                    urlopen(
+                        f"{base_url}/api/calibration-review-state?queue=errors",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(error_windows["page"]["total"], 1)
+                self.assertEqual(
+                    error_windows["windows"][0]["classification"],
+                    "candidate_conflict",
+                )
+
+                abstention_windows = json.loads(
+                    urlopen(
+                        f"{base_url}/api/calibration-review-state?queue=all&classification=sanitizer_abstains",
+                        timeout=5,
+                    ).read().decode("utf-8")
+                )
+                self.assertEqual(abstention_windows["page"]["total"], 1)
+                self.assertEqual(
+                    abstention_windows["windows"][0]["video_id"],
+                    "fixture-video-b",
+                )
+
+                calibration_audio = urlopen(
+                    f"{base_url}/api/calibration-window-audio?run_id=iteration_002_fixture&window_id=fixture-video-a:0030.000-0060.000",
+                    timeout=5,
+                ).read()
+                self.assertEqual(calibration_audio, (calibration_root / "iteration_002_fixture" / "clip.wav").read_bytes())
 
                 state = json.loads(
                     urlopen(
@@ -808,6 +994,115 @@ def _write_recording_manifest_fixture(directory: Path, audio_path: Path) -> Path
         encoding="utf-8",
     )
     return manifest_path
+
+
+def _write_calibration_fixture(directory: Path) -> Path:
+    calibration_root = directory / "sanitizer_refinement"
+    run_dir = calibration_root / "iteration_002_fixture"
+    run_dir.mkdir(parents=True)
+    (run_dir / "clip.wav").write_bytes(_wav_bytes())
+
+    def row(
+        *,
+        window_id: str,
+        video_id: str,
+        start_seconds: float,
+        end_seconds: float,
+        classification: str,
+    ) -> dict:
+        return {
+            "window_id": window_id,
+            "video_id": video_id,
+            "start_seconds": start_seconds,
+            "end_seconds": end_seconds,
+            "duration_seconds": end_seconds - start_seconds,
+            "clip_path": "clip.wav",
+            "model_ok": classification != "model_failure",
+            "model_confidence": 0.9,
+            "model_has_intelligible_voice": True,
+            "model_finish_reason": "STOP",
+            "model_error": "",
+            "model_heard_gurmukhi_words": "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ",
+            "model_word_count": 5,
+            "raw_caption_words": "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ",
+            "raw_caption_word_count": 5,
+            "canonical_sanitizer_words": "ਕਾਹੇ ਰੇ ਬਨ ਖੋਜਨ ਜਾਈ",
+            "canonical_sanitizer_word_count": 5,
+            "proposal_count": 5,
+            "review_tier_counts": {"training_safe": 5},
+            "unresolved_share": 0.0,
+            "sanitizer_shabad_id": "sample_shabad",
+            "sanitizer_candidate_counts": {"sample_shabad": 5},
+            "model_corpus_shabad_id": "sample_shabad",
+            "model_corpus_vote_ratio": 2.5,
+            "model_corpus_decisive": True,
+            "raw_agreement": {"model_coverage": 1.0, "source_coverage": 1.0, "f1": 1.0},
+            "canonical_agreement": {"model_coverage": 1.0, "source_coverage": 1.0, "f1": 1.0},
+            "raw_loose_character_agreement": {"model_coverage": 1.0},
+            "canonical_loose_character_agreement": {"model_coverage": 1.0},
+            "classification": classification,
+        }
+
+    rows = [
+        row(
+            window_id="fixture-video-a:0000.000-0030.000",
+            video_id="fixture-video-a",
+            start_seconds=0,
+            end_seconds=30,
+            classification="sanitizer_agrees",
+        ),
+        row(
+            window_id="fixture-video-a:0030.000-0060.000",
+            video_id="fixture-video-a",
+            start_seconds=30,
+            end_seconds=60,
+            classification="candidate_conflict",
+        ),
+        row(
+            window_id="fixture-video-b:0000.000-0030.000",
+            video_id="fixture-video-b",
+            start_seconds=0,
+            end_seconds=30,
+            classification="sanitizer_abstains",
+        ),
+        row(
+            window_id="fixture-video-b:0030.000-0060.000",
+            video_id="fixture-video-b",
+            start_seconds=30,
+            end_seconds=60,
+            classification="model_failure",
+        ),
+        row(
+            window_id="fixture-video-a:0060.000-0090.000",
+            video_id="fixture-video-a",
+            start_seconds=60,
+            end_seconds=90,
+            classification="partial_agreement",
+        ),
+        row(
+            window_id="fixture-video-a:0090.000-0090.050",
+            video_id="fixture-video-a",
+            start_seconds=90,
+            end_seconds=90.05,
+            classification="low_agreement",
+        ),
+    ]
+    (run_dir / "calibration_report.jsonl").write_text(
+        "\n".join(json.dumps(item, ensure_ascii=False) for item in rows) + "\n",
+        encoding="utf-8",
+    )
+    (run_dir / "calibration_summary.json").write_text(
+        json.dumps(
+            {
+                "window_count": 6,
+                "eligible_window_count": 5,
+                "excluded_short_window_count": 1,
+                "timing_padding_seconds": 2.0,
+            }
+        ) + "\n",
+        encoding="utf-8",
+    )
+    return calibration_root
 
 
 def _write_corpus_fixture(directory: Path) -> Path:

@@ -5,6 +5,8 @@ from pathlib import Path
 
 from khoji.youtube_caption_teacher import (
     DEFAULT_AUDIO_FORMAT,
+    DEFAULT_AUDIO_QUALITY,
+    DEFAULT_AUDIO_SOURCE_FORMAT,
     DEFAULT_CAPTION_LANGUAGES,
     DEFAULT_GURMUKHI_UNITS,
     DEFAULT_MIN_CONFIDENCE,
@@ -31,6 +33,8 @@ def main() -> int:
     parser.add_argument("--yt-dlp-command", default="yt-dlp")
     parser.add_argument("--caption-language", action="append", dest="caption_languages")
     parser.add_argument("--audio-format", default=DEFAULT_AUDIO_FORMAT)
+    parser.add_argument("--audio-quality", default=DEFAULT_AUDIO_QUALITY)
+    parser.add_argument("--audio-source-format", default=DEFAULT_AUDIO_SOURCE_FORMAT)
     parser.add_argument("--min-confidence", type=float, default=DEFAULT_MIN_CONFIDENCE)
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
@@ -41,7 +45,7 @@ def main() -> int:
     parser.add_argument("--no-register", action="store_true")
     args = parser.parse_args()
 
-    urls = [*args.url, *read_url_queue(args.url_file)]
+    urls = args.url or read_url_queue(args.url_file)
     deduped_urls = list(dict.fromkeys(urls))
     if not deduped_urls:
         raise SystemExit(f"No URLs provided and no queued URLs found in {args.url_file}")
@@ -56,6 +60,8 @@ def main() -> int:
             yt_dlp_command=args.yt_dlp_command,
             caption_languages=caption_languages,
             audio_format=args.audio_format,
+            audio_quality=args.audio_quality,
+            audio_source_format=args.audio_source_format,
             min_confidence=args.min_confidence,
             force=args.force,
             download=not args.skip_download,
